@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>bzdium</title>
+<meta name="description" content="bzdium: all your messengers in one light window.">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -29,12 +30,12 @@
     </div>
   </aside>
 
-  <!-- URL bar (hidden via body.no-url-bar when the setting is off) -->
-  <div id="url-bar">
+  <!-- Address bar (hidden via body.no-address-bar when the setting is off) -->
+  <div id="url-bar" class="address-strip">
     <button id="url-home" class="ghost-btn" title="Go to this service's home page" aria-label="Home">⌂</button>
     <input id="url-input" type="url" spellcheck="false" autocomplete="off"
            placeholder="https://" aria-label="Service URL">
-    <button id="url-go" class="ghost-btn" title="Go" aria-label="Go to URL">→</button>
+    <button id="url-go" class="ghost-btn" title="Go" aria-label="Go to URL">Go</button>
   </div>
 
   <!-- Native Grok assistant (the "Grok API" service): unlike every other
@@ -106,7 +107,7 @@
         <label class="checkbox-label">
           <input id="add-ignore-tls" type="checkbox"> Trust invalid / self-signed TLS certificates
         </label>
-        <p class="field-disclaimer">⚠️ Warning: Disabling TLS verification allows self-signed or incomplete certificates (common in homelab/self-hosted services), but exposes communication to potential interception on untrusted networks.</p>
+        <p class="field-disclaimer">Warning: Disabling TLS verification allows self-signed or incomplete certificates (common in homelab/self-hosted services), but exposes communication to potential interception on untrusted networks.</p>
         <input id="add-icon-id" type="hidden" value="">
         <p class="form-error hidden" id="add-error"></p>
         <div class="modal-actions">
@@ -145,7 +146,7 @@
         <label class="checkbox-label">
           <input id="edit-ignore-tls" type="checkbox"> Trust invalid / self-signed TLS certificates
         </label>
-        <p class="field-disclaimer">⚠️ Warning: Disabling TLS verification allows self-signed or incomplete certificates (common in homelab/self-hosted services), but exposes communication to potential interception on untrusted networks.</p>
+        <p class="field-disclaimer">Warning: Disabling TLS verification allows self-signed or incomplete certificates (common in homelab/self-hosted services), but exposes communication to potential interception on untrusted networks.</p>
         <p class="form-error hidden" id="edit-error"></p>
         <div class="modal-actions">
           <button type="button" class="ghost-btn" data-close>Cancel</button>
@@ -169,206 +170,233 @@
         <button type="button" class="settings-close" data-close aria-label="Close settings" title="Close">✕</button>
       </header>
 
+      <div class="settings-tabs" role="tablist" aria-label="Settings sections">
+        <button type="button" class="settings-tab" id="settings-tab-general" role="tab"
+                aria-selected="true" aria-controls="settings-panel-general"
+                data-settings-tab="general" tabindex="0">General</button>
+        <button type="button" class="settings-tab" id="settings-tab-fonts" role="tab"
+                aria-selected="false" aria-controls="settings-panel-fonts"
+                data-settings-tab="fonts" tabindex="-1">Fonts</button>
+        <button type="button" class="settings-tab" id="settings-tab-agent" role="tab"
+                aria-selected="false" aria-controls="settings-panel-agent"
+                data-settings-tab="agent" tabindex="-1">Agent API</button>
+        <button type="button" class="settings-tab" id="settings-tab-grok" role="tab"
+                aria-selected="false" aria-controls="settings-panel-grok"
+                data-settings-tab="grok" tabindex="-1">Grok</button>
+      </div>
+
       <form id="settings-form" class="settings-form">
         <div class="settings-body">
 
-          <div class="settings-row">
-            <section class="settings-section" aria-labelledby="settings-general-title">
-              <h3 class="settings-section-title" id="settings-general-title">General</h3>
-              <p class="settings-section-desc">Startup, tray and memory behaviour.</p>
-              <div class="settings-fields">
-                <label class="settings-field">
-                  <span class="settings-field-label">Hibernation timeout (minutes, 0 = never)</span>
-                  <input id="set-hibernation" type="number" min="0" max="1440" step="1">
+          <div class="settings-tabpanel" id="settings-panel-general" role="tabpanel"
+               aria-labelledby="settings-tab-general" data-settings-panel="general">
+            <div class="settings-row">
+              <section class="settings-section" aria-labelledby="settings-general-title">
+                <h3 class="settings-section-title" id="settings-general-title">General</h3>
+                <p class="settings-section-desc">Startup, tray and memory behaviour.</p>
+                <div class="settings-fields">
+                  <label class="settings-field">
+                    <span class="settings-field-label">Hibernation timeout (minutes, 0 = never)</span>
+                    <input id="set-hibernation" type="number" min="0" max="1440" step="1">
+                  </label>
+                  <label class="checkbox-label">
+                    <input id="set-tray" type="checkbox"> Minimize to tray
+                  </label>
+                  <label class="checkbox-label">
+                    <input id="set-autostart" type="checkbox"> Start with Windows
+                  </label>
+                </div>
+              </section>
+
+              <section class="settings-section" aria-labelledby="settings-interface-title">
+                <h3 class="settings-section-title" id="settings-interface-title">Interface</h3>
+                <p class="settings-section-desc">Window layout, theme and link handling.</p>
+                <div class="settings-fields">
+                  <label class="checkbox-label">
+                    <input id="set-urlbar" type="checkbox"> Show address bar
+                  </label>
+                  <label class="checkbox-label">
+                    <input id="set-dark" type="checkbox"> Dark UI
+                  </label>
+                  <label class="checkbox-label">
+                    <input id="set-link-bzdium" type="checkbox"> Open links in a bzdium window instead of my browser
+                  </label>
+                </div>
+              </section>
+            </div>
+
+            <section class="settings-section" aria-labelledby="settings-perf-title">
+              <h3 class="settings-section-title" id="settings-perf-title">Performance &amp; diagnostics</h3>
+              <p class="settings-section-desc">Page recovery, developer tooling and the Windows webview runtime.</p>
+              <div class="settings-fields settings-fields-grid">
+                <label class="checkbox-label">
+                  <input id="set-autorecover" type="checkbox"> Auto-recover stuck pages (reload a page that stopped responding)
                 </label>
                 <label class="checkbox-label">
-                  <input id="set-tray" type="checkbox"> Minimize to tray
-                </label>
-                <label class="checkbox-label">
-                  <input id="set-autostart" type="checkbox"> Start with Windows
+                  <input id="set-devmode" type="checkbox"> Developer mode (DevTools for troubleshooting)
                 </label>
               </div>
+              <label id="wv2rt-row" class="settings-field hidden">
+                <span class="settings-field-label">WebView2 runtime (Windows)</span>
+                <select id="set-wv2rt"></select>
+                <span class="settings-hint">Takes effect after restarting bzdium. Pin an older runtime if pages wedge on a fresh one: a Microsoft “Fixed Version” runtime can be side-loaded into <code>bzdium-data/webview2-runtimes/&lt;version&gt;/</code>.</span>
+              </label>
             </section>
 
-            <section class="settings-section" aria-labelledby="settings-interface-title">
-              <h3 class="settings-section-title" id="settings-interface-title">Interface</h3>
-              <p class="settings-section-desc">Window layout, theme and link handling.</p>
-              <div class="settings-fields">
-                <label class="checkbox-label">
-                  <input id="set-urlbar" type="checkbox"> Show address bar
-                </label>
-                <label class="checkbox-label">
-                  <input id="set-dark" type="checkbox"> Dark UI
-                </label>
-                <label class="checkbox-label">
-                  <input id="set-link-bzdium" type="checkbox"> Open links in a bzdium window instead of my browser
-                </label>
-              </div>
-            </section>
+            <p id="settings-footer" class="settings-footer hidden"></p>
           </div>
 
           <!-- Per-app font overrides: family, size, live preview and the
                keyboard shortcuts. Every control id here is part of the
                app.js contract: do not rename. The shortcut rows themselves
                are built by app.js (#font-shortcuts). -->
-          <section id="font-section" class="settings-section" aria-labelledby="settings-fonts-title">
-            <h3 class="settings-section-title" id="settings-fonts-title">Fonts</h3>
-            <p class="settings-section-desc">Per-app text family and size. Overrides are best effort — a site can still win with its own styles.</p>
-            <div class="settings-fields">
-              <label class="settings-field">
-                <span class="settings-field-label">App</span>
-                <select id="font-app"></select>
-              </label>
-              <p class="settings-hint hidden" id="font-app-note">The built-in assistant has no page to restyle.</p>
-              <div class="font-app-row">
+          <div class="settings-tabpanel" id="settings-panel-fonts" role="tabpanel"
+               aria-labelledby="settings-tab-fonts" data-settings-panel="fonts" hidden>
+            <section id="font-section" class="settings-section" aria-labelledby="settings-fonts-title">
+              <h3 class="settings-section-title" id="settings-fonts-title">Fonts</h3>
+              <p class="settings-section-desc">Per-app text family and size. Overrides are best effort: a site can still win with its own styles.</p>
+              <div class="settings-fields">
                 <label class="settings-field">
-                  <span class="settings-field-label">Font family</span>
-                  <select id="font-family"></select>
+                  <span class="settings-field-label">App</span>
+                  <select id="font-app"></select>
                 </label>
-                <label id="font-custom-row" class="settings-field hidden">
-                  <span class="settings-field-label">Custom family</span>
-                  <input id="font-custom" type="text" maxlength="60" autocomplete="off" spellcheck="false" placeholder="e.g. Inter">
+                <p class="settings-hint hidden" id="font-app-note">The built-in assistant has no page to restyle.</p>
+                <div class="font-app-row">
+                  <label class="settings-field">
+                    <span class="settings-field-label">Font family</span>
+                    <select id="font-family"></select>
+                  </label>
+                  <label id="font-custom-row" class="settings-field hidden">
+                    <span class="settings-field-label">Custom family</span>
+                    <input id="font-custom" type="text" maxlength="60" autocomplete="off" spellcheck="false" placeholder="e.g. Inter">
+                  </label>
+                </div>
+                <div class="settings-field">
+                  <span class="settings-field-label">Font size (px)</span>
+                  <div class="font-size-row">
+                    <button type="button" id="font-dec" class="ghost-btn" title="Decrease font size" aria-label="Decrease font size">-</button>
+                    <input id="font-size" type="number" min="8" max="40" step="1" aria-label="Font size in pixels">
+                    <input id="font-slider" type="range" min="8" max="40" step="1" aria-label="Font size slider">
+                    <button type="button" id="font-inc" class="ghost-btn" title="Increase font size" aria-label="Increase font size">+</button>
+                  </div>
+                </div>
+                <div id="font-preview" class="font-preview">Aa Bb Cc: The quick brown fox jumps over the lazy dog. 0123456789</div>
+                <label class="checkbox-label">
+                  <input id="font-enabled" type="checkbox"> Enable custom font overrides for this app
                 </label>
-              </div>
-              <div class="settings-field">
-                <span class="settings-field-label">Font size (px)</span>
-                <div class="font-size-row">
-                  <button type="button" id="font-dec" class="ghost-btn" title="Decrease font size" aria-label="Decrease font size">-</button>
-                  <input id="font-size" type="number" min="8" max="40" step="1" aria-label="Font size in pixels">
-                  <input id="font-slider" type="range" min="8" max="40" step="1" aria-label="Font size slider">
-                  <button type="button" id="font-inc" class="ghost-btn" title="Increase font size" aria-label="Increase font size">+</button>
+                <p class="settings-hint hidden" id="font-disabled-note">Overrides are off for this app. The family and size are saved, but not applied.</p>
+                <label class="checkbox-label">
+                  <input id="font-scale-px" type="checkbox"> Also scale text the site fixes in pixels (best effort)
+                </label>
+                <div class="font-actions">
+                  <button type="button" id="font-reset" class="ghost-btn">Reset to defaults…</button>
+                  <button type="button" id="font-apply-all" class="ghost-btn">Apply to all apps…</button>
+                  <span id="font-status" class="font-status" role="status" aria-live="polite"></span>
                 </div>
               </div>
-              <div id="font-preview" class="font-preview">Aa Bb Cc — The quick brown fox jumps over the lazy dog. 0123456789</div>
-              <label class="checkbox-label">
-                <input id="font-enabled" type="checkbox"> Enable custom font overrides for this app
-              </label>
-              <p class="settings-hint hidden" id="font-disabled-note">Overrides are off for this app. The family and size are saved, but not applied.</p>
-              <label class="checkbox-label">
-                <input id="font-scale-px" type="checkbox"> Also scale text the site fixes in pixels (best effort)
-              </label>
+
+              <h4 class="settings-subtitle">Keyboard shortcuts</h4>
+              <p class="settings-hint">Click a shortcut field and press the combination you want. These work while bzdium has focus.</p>
+              <div id="font-shortcuts" class="shortcut-grid"></div>
               <div class="font-actions">
-                <button type="button" id="font-reset" class="ghost-btn">Reset to defaults…</button>
-                <button type="button" id="font-apply-all" class="ghost-btn">Apply to all apps…</button>
-                <span id="font-status" class="font-status" role="status" aria-live="polite"></span>
+                <button type="button" id="font-shortcuts-reset" class="ghost-btn">Reset shortcuts to defaults…</button>
               </div>
-            </div>
+              <p class="form-error hidden" id="font-error"></p>
+            </section>
+          </div>
 
-            <h4 class="settings-subtitle">Keyboard shortcuts</h4>
-            <p class="settings-hint">Click a shortcut field and press the combination you want. These work while bzdium has focus.</p>
-            <div id="font-shortcuts" class="shortcut-grid"></div>
-            <div class="font-actions">
-              <button type="button" id="font-shortcuts-reset" class="ghost-btn">Reset shortcuts to defaults…</button>
-            </div>
-            <p class="form-error hidden" id="font-error"></p>
-          </section>
-
-          <section class="settings-section" aria-labelledby="settings-perf-title">
-            <h3 class="settings-section-title" id="settings-perf-title">Performance &amp; diagnostics</h3>
-            <p class="settings-section-desc">Page recovery, developer tooling and the Windows webview runtime.</p>
-            <div class="settings-fields settings-fields-grid">
-              <label class="checkbox-label">
-                <input id="set-autorecover" type="checkbox"> Auto-recover stuck pages (reload a page that stopped responding)
-              </label>
-              <label class="checkbox-label">
-                <input id="set-devmode" type="checkbox"> Developer mode (DevTools for troubleshooting)
-              </label>
-            </div>
-            <label id="wv2rt-row" class="settings-field hidden">
-              <span class="settings-field-label">WebView2 runtime (Windows)</span>
-              <select id="set-wv2rt"></select>
-              <span class="settings-hint">Takes effect after restarting bzdium. Pin an older runtime if pages wedge on a fresh one — a Microsoft "Fixed Version" runtime can be side-loaded into <code>bzdium-data/webview2-runtimes/&lt;version&gt;/</code>.</span>
-            </label>
-          </section>
-
-          <section class="settings-section" aria-labelledby="settings-agent-title">
-            <h3 class="settings-section-title" id="settings-agent-title">Agent Access API</h3>
-            <p class="settings-section-desc">Expose bzdium to a local AI agent over a loopback-only MCP and REST server.</p>
-            <div class="settings-fields">
-              <label class="checkbox-label">
-                <input id="set-agent-access" type="checkbox"> Enable Agent Access API (MCP + REST)
-              </label>
-            </div>
-
-            <!-- Agent Access panel: only meaningful once the layer is on. -->
-            <div id="agent-panel" class="agent-panel hidden">
-              <p class="agent-hint">
-                A loopback-only server lets a local AI agent drive bzdium.
-                Nothing is reachable from the internet.
-              </p>
-              <p class="agent-row">
-                <span class="agent-label">Endpoint</span>
-                <code id="agent-endpoint">—</code>
-              </p>
-              <p class="agent-row">
-                <span class="agent-label">API key</span>
-                <code id="agent-token" class="agent-token">Not created yet</code>
-                <button type="button" id="agent-copy-btn" class="ghost-btn agent-mini">Copy</button>
-              </p>
-              <p class="agent-note hidden" id="agent-token-note">
-                Copy this key now — it is shown only once and cannot be recovered.
-              </p>
-              <div class="config-actions agent-actions">
-                <button type="button" id="agent-new-token-btn" class="ghost-btn">New API key…</button>
-                <button type="button" id="agent-admin-token-btn" class="ghost-btn hidden">New admin key…</button>
-                <button type="button" id="agent-revoke-btn" class="ghost-btn">Revoke all keys</button>
+          <div class="settings-tabpanel" id="settings-panel-agent" role="tabpanel"
+               aria-labelledby="settings-tab-agent" data-settings-panel="agent" hidden>
+            <section class="settings-section" aria-labelledby="settings-agent-title">
+              <h3 class="settings-section-title" id="settings-agent-title">Agent Access API</h3>
+              <p class="settings-section-desc">Expose bzdium to a local AI agent over a loopback-only MCP and REST server.</p>
+              <div class="settings-fields">
+                <label class="checkbox-label">
+                  <input id="set-agent-access" type="checkbox"> Enable Agent Access API (MCP + REST)
+                </label>
               </div>
-              <label class="checkbox-label">
-                <input id="set-agent-admin" type="checkbox"> Allow admin tools (delete services, replace all configuration)
-              </label>
-              <p class="agent-hint">
-                New keys are always write-scoped. Admin keys must be requested
-                separately, and only while this box is ticked.
-              </p>
-              <p class="form-error hidden" id="agent-error"></p>
-            </div>
-          </section>
+
+              <!-- Agent Access panel: only meaningful once the layer is on. -->
+              <div id="agent-panel" class="agent-panel hidden">
+                <p class="agent-hint">
+                  A loopback-only server lets a local AI agent drive bzdium.
+                  Nothing is reachable from the internet.
+                </p>
+                <p class="agent-row">
+                  <span class="agent-label">Endpoint</span>
+                  <code id="agent-endpoint">Not running</code>
+                </p>
+                <p class="agent-row">
+                  <span class="agent-label">API key</span>
+                  <code id="agent-token" class="agent-token">Not created yet</code>
+                  <button type="button" id="agent-copy-btn" class="ghost-btn agent-mini">Copy</button>
+                </p>
+                <p class="agent-note hidden" id="agent-token-note">
+                  Copy this key now; it is shown only once and cannot be recovered.
+                </p>
+                <div class="config-actions agent-actions">
+                  <button type="button" id="agent-new-token-btn" class="ghost-btn">New API key…</button>
+                  <button type="button" id="agent-admin-token-btn" class="ghost-btn hidden">New admin key…</button>
+                  <button type="button" id="agent-revoke-btn" class="ghost-btn">Revoke all keys</button>
+                </div>
+                <label class="checkbox-label">
+                  <input id="set-agent-admin" type="checkbox"> Allow admin tools (delete services, replace all configuration)
+                </label>
+                <p class="agent-hint">
+                  New keys are always write-scoped. Admin keys must be requested
+                  separately, and only while this box is ticked.
+                </p>
+                <p class="form-error hidden" id="agent-error"></p>
+              </div>
+            </section>
+          </div>
 
           <!-- Grok assistant (xAI API): credentials, connection, model.
                Mode A — the plain "Grok" website entry — needs none of this;
                this panel configures the native "Grok API" assistant only. -->
-          <section class="settings-section settings-section-grow" aria-labelledby="settings-grok-title">
-            <h3 class="settings-section-title" id="settings-grok-title">Grok assistant</h3>
-            <p class="settings-section-desc">Credentials and model for the native <strong>Grok API</strong> service.</p>
-            <div id="grok-panel" class="agent-panel">
-              <p class="agent-hint">
-                The <strong>Grok API</strong> service talks to xAI's API with your
-                own key from console.x.ai. API use is billed by xAI separately —
-                a Grok website or X subscription does not include API credits.
-                The key is stored encrypted with Windows DPAPI, is never shown in
-                full again, and is not part of exported configuration files.
-              </p>
-              <p class="agent-row">
-                <span class="agent-label">API key</span>
-                <code id="grok-key-state">Not configured</code>
-              </p>
-              <p class="grok-key-row">
-                <input id="grok-key-input" type="password" placeholder="Paste key (starts with xai-)"
-                       autocomplete="off" spellcheck="false" aria-label="New xAI API key">
-                <button type="button" id="grok-key-save" class="ghost-btn agent-mini">Save key</button>
-                <button type="button" id="grok-key-remove" class="ghost-btn agent-mini">Remove key</button>
-              </p>
-              <p class="agent-row">
-                <span class="agent-label">Connection</span>
-                <code id="grok-connection">—</code>
-                <button type="button" id="grok-test-btn" class="ghost-btn agent-mini">Test</button>
-              </p>
-              <label id="grok-model-row">
-                Default model
-                <select id="set-grok-model"></select>
-                <span class="settings-hint">Loaded live from the API when you press Test — used for new conversations.</span>
-              </label>
-              <div class="config-actions agent-actions">
-                <button type="button" id="grok-open-console" class="ghost-btn">console.x.ai…</button>
-                <button type="button" id="grok-open-docs" class="ghost-btn">API docs…</button>
-                <button type="button" id="grok-open-site" class="ghost-btn">grok.com…</button>
-                <button type="button" id="grok-clear-history" class="ghost-btn">Delete chat history…</button>
+          <div class="settings-tabpanel" id="settings-panel-grok" role="tabpanel"
+               aria-labelledby="settings-tab-grok" data-settings-panel="grok" hidden>
+            <section class="settings-section settings-section-grow" aria-labelledby="settings-grok-title">
+              <h3 class="settings-section-title" id="settings-grok-title">Grok assistant</h3>
+              <p class="settings-section-desc">Credentials and model for the native <strong>Grok API</strong> service.</p>
+              <div id="grok-panel" class="agent-panel">
+                <p class="agent-hint">
+                  The <strong>Grok API</strong> service talks to xAI’s API with your
+                  own key from console.x.ai. API use is billed by xAI separately:
+                  a Grok website or X subscription does not include API credits.
+                  The key is stored encrypted with Windows DPAPI, is never shown in
+                  full again, and is not part of exported configuration files.
+                </p>
+                <p class="agent-row">
+                  <span class="agent-label">API key</span>
+                  <code id="grok-key-state">Not configured</code>
+                </p>
+                <p class="grok-key-row">
+                  <input id="grok-key-input" type="password" placeholder="Paste key (starts with xai-)"
+                         autocomplete="off" spellcheck="false" aria-label="New xAI API key">
+                  <button type="button" id="grok-key-save" class="ghost-btn agent-mini">Save key</button>
+                  <button type="button" id="grok-key-remove" class="ghost-btn agent-mini">Remove key</button>
+                </p>
+                <p class="agent-row">
+                  <span class="agent-label">Connection</span>
+                  <code id="grok-connection">Not tested</code>
+                  <button type="button" id="grok-test-btn" class="ghost-btn agent-mini">Test</button>
+                </p>
+                <label id="grok-model-row">
+                  Default model
+                  <select id="set-grok-model"></select>
+                  <span class="settings-hint">Loaded live from the API when you press Test; used for new conversations.</span>
+                </label>
+                <div class="config-actions agent-actions">
+                  <button type="button" id="grok-open-console" class="ghost-btn">console.x.ai…</button>
+                  <button type="button" id="grok-open-docs" class="ghost-btn">API docs…</button>
+                  <button type="button" id="grok-open-site" class="ghost-btn">grok.com…</button>
+                  <button type="button" id="grok-clear-history" class="ghost-btn">Delete chat history…</button>
+                </div>
+                <p class="form-error hidden" id="grok-error"></p>
               </div>
-              <p class="form-error hidden" id="grok-error"></p>
-            </div>
-          </section>
-
-          <p id="settings-footer" class="settings-footer hidden"></p>
+            </section>
+          </div>
         </div>
 
         <footer class="settings-actionbar">

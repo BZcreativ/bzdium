@@ -3,6 +3,7 @@ portable-test/
 guitest/
 .zcode/
 .superpowers/
+.hallmark/
 bzdium-portable/
 branding-src/gen/
 video-work/

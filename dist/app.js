@@ -423,7 +423,7 @@
     // weakened security posture is visible at a glance (hover explains).
     if (service.ignoreTlsErrors) {
       btn.classList.add("tls-bypass");
-      btn.title += " — TLS verification is OFF for this service";
+      btn.title += " (TLS verification is off for this service)";
     }
     btn.draggable = true;
     btn.style.setProperty("--hue", String(hashString(service.name || "") % 360));
@@ -450,7 +450,7 @@
     if (service.ignoreTlsErrors) {
       var tls = document.createElement("span");
       tls.className = "tls-warn";
-      tls.textContent = "⚠";
+      tls.textContent = "!";
       btn.appendChild(tls);
     }
 
@@ -923,7 +923,70 @@
 
   /* ----- Settings ----- */
 
-  function openSettingsModal(preferredFontId) {
+  function selectSettingsTab(tabName, moveFocus) {
+    var modal = $("settings-modal");
+    if (!modal) return;
+    var tabs = modal.querySelectorAll(".settings-tab");
+    var panels = modal.querySelectorAll(".settings-tabpanel");
+    if (!tabs.length) return;
+
+    var target = tabName || "general";
+    var matched = false;
+    for (var i = 0; i < tabs.length; i++) {
+      if (tabs[i].getAttribute("data-settings-tab") === target) { matched = true; break; }
+    }
+    if (!matched) target = tabs[0].getAttribute("data-settings-tab") || "general";
+
+    var activeBtn = null;
+    for (var j = 0; j < tabs.length; j++) {
+      var isSelected = tabs[j].getAttribute("data-settings-tab") === target;
+      tabs[j].setAttribute("aria-selected", isSelected ? "true" : "false");
+      tabs[j].tabIndex = isSelected ? 0 : -1;
+      if (isSelected) activeBtn = tabs[j];
+    }
+    for (var k = 0; k < panels.length; k++) {
+      panels[k].hidden = panels[k].getAttribute("data-settings-panel") !== target;
+    }
+    var body = modal.querySelector(".settings-body");
+    if (body) body.scrollTop = 0;
+    if (moveFocus && activeBtn) activeBtn.focus();
+  }
+
+  (function wireSettingsTabs() {
+    var tablist = document.querySelector("#settings-modal .settings-tabs");
+    if (!tablist) return;
+    tablist.addEventListener("click", function (e) {
+      var btn = e.target.closest(".settings-tab");
+      if (!btn) return;
+      selectSettingsTab(btn.getAttribute("data-settings-tab"), false);
+    });
+    tablist.addEventListener("keydown", function (e) {
+      var btn = e.target.closest(".settings-tab");
+      if (!btn) return;
+      var tabs = Array.prototype.slice.call(tablist.querySelectorAll(".settings-tab"));
+      var idx = tabs.indexOf(btn);
+      if (idx < 0) return;
+      var next = -1;
+      if (e.key === "ArrowRight") next = (idx + 1) % tabs.length;
+      else if (e.key === "ArrowLeft") next = (idx - 1 + tabs.length) % tabs.length;
+      else if (e.key === "Home") next = 0;
+      else if (e.key === "End") next = tabs.length - 1;
+      if (next < 0) return;
+      e.preventDefault();
+      selectSettingsTab(tabs[next].getAttribute("data-settings-tab"), true);
+    });
+    var form = $("settings-form");
+    if (form) {
+      form.addEventListener("invalid", function (e) {
+        var panel = e.target && e.target.closest && e.target.closest(".settings-tabpanel");
+        if (panel && panel.hidden) {
+          selectSettingsTab(panel.getAttribute("data-settings-panel"), false);
+        }
+      }, true);
+    }
+  })();
+
+  function openSettingsModal(preferredFontId, initialTab) {
     var s = (currentState && currentState.settings) || {};
     $("set-hibernation").value = (typeof s.hibernationMinutes === "number") ? s.hibernationMinutes : 30;
     $("set-tray").checked = s.minimizeToTray !== false;
@@ -953,8 +1016,11 @@
     fontPanelStatusId = null;
     ensureFontFamilies();
     refreshFontPanel(true);
+    var targetTab = (typeof initialTab === "string")
+      ? initialTab
+      : (typeof preferredFontId === "string" ? "fonts" : "general");
+    selectSettingsTab(targetTab, false);
     openModal("settings-modal");
-    if (typeof preferredFontId === "string") revealFontSection();
   }
 
   /* ----- WebView2 runtime pin (Windows only) -----
@@ -1008,7 +1074,7 @@
       el.textContent = agentTokenShown;
       $("agent-copy-btn").classList.remove("hidden");
     } else if (agentStatus && agentStatus.tokenCount > 0) {
-      el.textContent = agentStatus.tokenCount + " key(s) configured — hidden";
+      el.textContent = agentStatus.tokenCount + " key(s) configured (hidden)";
       $("agent-copy-btn").classList.add("hidden");
     } else {
       el.textContent = "Not created yet";
@@ -1139,7 +1205,7 @@
     $("dev-actions").classList.toggle("hidden", !s.devMode);
   }
 
-  $("settings-btn").addEventListener("click", openSettingsModal);
+  $("settings-btn").addEventListener("click", function () { openSettingsModal(); });
 
   $("devtools-ui-btn").addEventListener("click", function () {
     cmd("open_devtools", { id: null }).catch(function () {});
@@ -1149,6 +1215,7 @@
     e.preventDefault();
     var minutes = parseInt($("set-hibernation").value, 10);
     if (isNaN(minutes) || minutes < 0) {
+      selectSettingsTab("general", false);
       $("settings-error").textContent = "Hibernation timeout must be a number ≥ 0.";
       $("settings-error").classList.remove("hidden");
       return;
@@ -1176,7 +1243,7 @@
       closeModal("settings-modal");
       // The runtime pin is read once at startup; a change needs a restart.
       if (runtimeFolder !== prevRuntime) {
-        toast("WebView2 runtime pin saved — restart bzdium to apply it.");
+        toast("WebView2 runtime pin saved. Restart bzdium to apply it.");
       }
     }).catch(function () {});
   });
@@ -1395,7 +1462,7 @@
       var p = document.createElement("p");
       p.textContent = grok.keyConfigured === false
         ? "Connect the assistant with your xAI API key to start chatting. Grok API usage is billed by xAI separately from any Grok website subscription."
-        : "Send a message to talk to " + (grokSelectedModel() || "Grok") + ". Answers stream in as they are generated. Grok API usage is billed by xAI — it is separate from any Grok website subscription.";
+        : "Send a message to talk to " + (grokSelectedModel() || "Grok") + ". Answers stream in as they are generated. Grok API usage is billed by xAI; it is separate from any Grok website subscription.";
       empty.appendChild(p);
       wrap.appendChild(empty);
     }
@@ -1455,12 +1522,12 @@
     var text = input.value.trim();
     if (!text) return;
     if (grok.keyConfigured === false) {
-      grokShowError("No API key configured. Add your xAI API key in Settings → Grok assistant, then retry.", { needKey: true });
+      grokShowError("No API key configured. Add your xAI API key in Settings, under Grok assistant, then retry.", { needKey: true });
       return;
     }
     var model = grokSelectedModel();
     if (!model) {
-      grokShowError("No model selected. Press “Test” in Settings → Grok assistant to load the model list.", {});
+      grokShowError("No model selected. Press “Test” in Settings, under Grok assistant, to load the model list.", {});
       return;
     }
     input.value = "";
@@ -1596,7 +1663,11 @@
   });
   $("grok-dismiss").addEventListener("click", grokResetError);
   $("grok-callout-configure").addEventListener("click", function () {
-    openSettingsModal();
+    openSettingsModal(null, "grok");
+    setTimeout(function () {
+      var keyInput = $("grok-key-input");
+      if (keyInput) keyInput.focus();
+    }, 0);
   });
   $("grok-callout-console").addEventListener("click", function () {
     cmd("open_url_external", { url: "https://console.x.ai/" }).catch(function () {});
@@ -1647,7 +1718,7 @@
   function refreshGrokPanel() {
     cmd("grok_key_status").then(renderGrokKeyState).catch(function () {});
     $("grok-key-input").value = "";
-    $("grok-connection").textContent = grok.models ? grok.models.length + " model(s) loaded" : "—";
+    $("grok-connection").textContent = grok.models ? grok.models.length + " model(s) loaded" : "Not tested";
     fillGrokModelSelects();
   }
 
@@ -1664,7 +1735,7 @@
       renderGrokKeyState(status);
       var errEl = $("grok-error");
       errEl.classList.add("hidden");
-      toast("API key saved — stored encrypted, never shown in full again.");
+      toast("API key saved. Stored encrypted, never shown in full again.");
       grokTestConnection();
     }).catch(function (e) {
       var errEl = $("grok-error");
@@ -1681,7 +1752,7 @@
           renderGrokKeyState(status);
           grok.models = null;
           grok.keyConfigured = false;
-          $("grok-connection").textContent = "—";
+          $("grok-connection").textContent = "Not tested";
           fillGrokModelSelects();
           toast("API key removed.");
         }).catch(function () {});
@@ -1694,7 +1765,7 @@
     $("grok-connection").textContent = "Testing…";
     refreshGrokModels().then(function (res) {
       if (res && res.ok) {
-        $("grok-connection").textContent = "OK — " + res.models.length + " model(s) available";
+        $("grok-connection").textContent = "OK, " + res.models.length + " model(s) available";
         var errEl = $("grok-error");
         errEl.classList.add("hidden");
       } else if (res && res.error) {
@@ -2123,17 +2194,13 @@
   }
 
   function revealFontSection() {
-    var section = $("font-section");
-    if (!section || !section.scrollIntoView) return;
-    setTimeout(function () {
-      section.scrollIntoView({ block: "start" });
-    }, 0);
+    selectSettingsTab("fonts", false);
   }
 
   function openFontSettings(id) {
     if (!currentState) return;
     if (id && !serviceById(id)) return;
-    openSettingsModal(id || currentState.activeServiceId || firstServiceId());
+    openSettingsModal(id || currentState.activeServiceId || firstServiceId(), "fonts");
   }
 
   function noteShellFontAction(id) {
@@ -2552,10 +2619,10 @@
     if (!currentState) return;
     var active = currentState.activeServiceId ? serviceById(currentState.activeServiceId) : null;
     // The assistant has no page to address — the bar is hidden while it is
-    // the active service, exactly like the no-url-bar setting.
+    // the active service, exactly like the no-address-bar setting.
     var grokActive = !!(active && active.kind === "grokApi");
     var show = !!(currentState.settings && currentState.settings.showUrlBar) && !grokActive;
-    document.body.classList.toggle("no-url-bar", !show);
+    document.body.classList.toggle("no-address-bar", !show);
     var activeId = currentState.activeServiceId;
     var enabled = !!activeId;
     urlInput.disabled = !enabled;
@@ -2638,7 +2705,7 @@
         agentTokenShown = e.payload;
         $("agent-token-note").classList.remove("hidden");
         renderAgentToken();
-        toast("Agent API key created — copy it now, it is shown only once.");
+        toast("Agent API key created. Copy it now; it is shown only once.");
       }
     }).catch(function () {});
     // Grok assistant streams arrive as events from the Rust worker thread.
