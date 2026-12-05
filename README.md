@@ -115,6 +115,11 @@ Your logins live **only** in each service's isolated browser profile (`bzdium-da
 
 ## Release History
 
+- **v0.2.20** (steady replies, tabbed Settings, refreshed chrome):
+  - **Fixed: reply boxes no longer jump while you type.** The per-app font pass that scales text a site fixes in pixels re-laid out the whole page roughly a second after any change — including every keystroke in a Gmail compose — which pushed the reply being written up and down and out of view. Editing sessions now hold the pass off (it catches up when no text field has focus, including Gmail's iframe compose), and every pass pins the scroll position, so the page stays exactly where you left it.
+  - **New: Settings organized into tabs.** The settings sections are now four keyboard-navigable tabs — General, Fonts, Agent API, Grok — under a fixed header with the Save bar pinned below. Deep links land on the right tab (Font settings opens Fonts; the Grok "Configure API key…" callout opens Grok with the key field focused), and a validation error brings forward the tab that holds the field. Every control keeps its id, label and behaviour.
+  - **Refreshed app chrome in both themes.** One token system now drives colours, shadows and spacing in dark and light alike: primary buttons, unread badges and danger actions meet contrast thresholds; native checkboxes, sliders and scrollbars follow the dark theme; focus rings are instant and visible everywhere; pressed and disabled states are complete; animation respects reduced motion.
+  - **Copy cleanups:** the address-bar go button reads "Go", the TLS warnings drop their emoji glyph for plain wording, and dashes, arrows and quotes are normalized across settings, toasts and error messages.
 - **v0.2.19** (Copy link):
   - **New: Copy link in the service right-click menu.** Right-clicking a hyperlink now offers **Copy link** (above Copy/Select all, shown only when the click actually hit a link). The URL is resolved and captured at right-click time — a page that rewrites its links a moment later cannot change what lands on your clipboard — and the copy happens entirely inside the page, adding no new permissions or attack surface. Works on Windows and Linux alike.
 - **v0.2.18** (Linux: resizable again):
