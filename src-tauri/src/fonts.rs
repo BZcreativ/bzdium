@@ -1515,6 +1515,22 @@ const FONT_SCRIPT: &str = r##"(function () {
   var SKIP_SELECTOR = 'script,style,noscript,template,svg,img,video,canvas,iframe,object,embed,audio,source,track,#__bzdium-menu,#__bzdium-menu *';
   var ICON_SELECTOR = '[class*="icon" i],[class*="fa-" i],[class*="material-icons" i],[class*="glyph" i],[class*="emoji" i]';
 
+  // True while the user is typing (reply boxes, search fields). A pass
+  // reflows the whole document and can push the reply being written out of
+  // view, so mutation passes wait out the session instead of fighting it.
+  // Focus inside a child frame (Gmail's compose iframe) surfaces in the top
+  // document as the frame element itself, so a focused frame counts as
+  // editing too.
+  function editingActive() {
+    try {
+      var active = document.activeElement;
+      if (!active) { return false; }
+      if (isEditableTarget(active)) { return true; }
+      var tag = active.tagName;
+      return tag === 'IFRAME' || tag === 'FRAME' || tag === 'WEBVIEW';
+    } catch (e) { return false; }
+  }
+
   function restoreTouched() {
     try {
       touched.forEach(function (previous, element) {
@@ -1575,6 +1591,22 @@ const FONT_SCRIPT: &str = r##"(function () {
     if (!body) { return; }
     var ratio = Number(cfg.sizePx) / (Number(cfg.defaultSizePx) || 16);
     if (!(ratio > 0) || !(ratio < 1000)) { return; }
+    // Viewport pin: restoreTouched + reapply changes the page height, and the
+    // resulting reflow can scroll the document, drifting an open reply box
+    // (or the paragraph being read) out of view. Put the scroll back once
+    // the pass settles.
+    var pinX = 0;
+    var pinY = 0;
+    var pinned = false;
+    try { pinX = window.scrollX || 0; pinY = window.scrollY || 0; pinned = true; } catch (e) { pinned = false; }
+    try {
+      pxPassApply(ratio);
+    } finally {
+      if (pinned) { try { window.scrollTo(pinX, pinY); } catch (e) {} }
+    }
+  }
+
+  function pxPassApply(ratio) {
     restoreTouched(); // never compound a previous factor
     if (Math.abs(ratio - 1) < 0.001) { return; }
     var candidates = collectCandidates();
@@ -1635,6 +1667,10 @@ const FONT_SCRIPT: &str = r##"(function () {
       mutationPassTimer = null;
       if (!cfg || !cfg.enabled || !cfg.scalePxText) { return; }
       if (document.hidden) { return; }
+      // An editing session owns the layout: a pass here reflows the page
+      // under an open reply and scrolls it out of view. Wait the session
+      // out; the pass catches up once no editable element has focus.
+      if (editingActive()) { scheduleMutationPass(); return; }
       lastMutationPassAt = Date.now();
       lastPassAt = Date.now();
       try { runPxPass(); } catch (e) {}
