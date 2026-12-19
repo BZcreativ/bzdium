@@ -304,6 +304,33 @@ fn webview_error(e: impl std::fmt::Display) -> String {
     )
 }
 
+/// Document-start script that stops the webview from reporting itself as an
+/// automation client. WebView2 (like any embedded Chromium) exposes
+/// `navigator.webdriver === true`, and Google treats that as a bot signal:
+/// sessions from it are periodically revoked and sign-in is eventually refused
+/// outright ("This browser or app may not be secure"). A normal browser
+/// reports `false`, so the property is redefined before any page script can
+/// read it. Nothing else about the page changes.
+fn automation_script() -> &'static str {
+    "Object.defineProperty(navigator, 'webdriver', {get: () => false, configurable: true});"
+}
+
+/// Windows browser args for a service webview. wry REPLACES its default args
+/// when `additional_browser_args` is set (wry webview2/mod.rs), so its
+/// defaults are repeated here; `AutomationControlled` joins them because the
+/// engine-level `navigator.webdriver` signal has the same sign-in cost as the
+/// script above — one is belt, the other braces.
+fn windows_browser_args(ignore_tls_errors: bool) -> String {
+    let mut args = String::from(
+        "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+         --disable-blink-features=AutomationControlled",
+    );
+    if ignore_tls_errors {
+        args.push_str(" --ignore-certificate-errors");
+    }
+    args
+}
+
 /// (Re)creates the webview for a service. No-op if it already exists.
 /// The webview is created at the correct bounds and then hidden unless
 /// `visible` is requested.
@@ -349,6 +376,7 @@ pub fn create_service_webview(
     crate::fonts::remember(&service.id, &service.font, &service.url);
     let builder = tauri::webview::WebviewBuilder::<Wry>::new(label, WebviewUrl::External(url))
         .data_directory(session_dir)
+        .initialization_script(automation_script())
         .initialization_script(badges::init_script(&service.id))
         .initialization_script(crate::watchdog::probe_script(&service.id))
         // Per-app typography: one bundle that carries the stylesheet, the
@@ -390,20 +418,14 @@ pub fn create_service_webview(
         .focused(visible);
 
     // Windows equivalent of Linux's TlsErrorsPolicy::Ignore (linux_layout.rs).
-    // wry REPLACES its default WebView2 args when additional_browser_args is
-    // set, so its defaults are repeated here. Scope is safe: WebView2 runs one
-    // browser process per data directory, every service already gets its own
-    // session dir, and link windows share a different profile — the switch
-    // can only relax TLS for services that explicitly opted in.
+    // Every service now passes args (AutomationControlled, see
+    // `windows_browser_args`), so wry's defaults must be repeated for all of
+    // them. Scope is safe: WebView2 runs one browser process per data
+    // directory, every service already gets its own session dir, and link
+    // windows share a different profile — TLS is only relaxed for services
+    // that explicitly opted in.
     #[cfg(windows)]
-    let builder = if service.ignore_tls_errors {
-        builder.additional_browser_args(
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
-             --ignore-certificate-errors",
-        )
-    } else {
-        builder
-    };
+    let builder = builder.additional_browser_args(&windows_browser_args(service.ignore_tls_errors));
     let webview = window
         .add_child(builder, position, size)
         .map_err(webview_error)?;
@@ -533,6 +555,33 @@ pub fn sync_bounds(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_args_keep_wry_defaults_and_add_automation_disable() {
+        let args = windows_browser_args(false);
+        // wry's defaults (wry 0.57 webview2/mod.rs) must survive the merge —
+        // it replaces its own defaults when any args are passed.
+        assert!(args.contains("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"));
+        assert!(args.contains("--disable-blink-features=AutomationControlled"));
+        assert!(!args.contains("--ignore-certificate-errors"));
+        // flags must stay space-separated after the string continuation
+        assert!(!args.contains("Protection--disable-blink"));
+        assert!(args.contains("Protection --disable-blink"));
+    }
+
+    #[test]
+    fn windows_args_relax_tls_only_when_opted_in() {
+        let args = windows_browser_args(true);
+        assert!(args.contains("--ignore-certificate-errors"));
+        assert!(args.contains("--disable-blink-features=AutomationControlled"));
+    }
+
+    #[test]
+    fn automation_script_shadows_webdriver_before_page_scripts() {
+        let s = automation_script();
+        assert!(s.starts_with("Object.defineProperty(navigator, 'webdriver'"));
+        assert!(s.contains("() => false"));
+    }
 
     #[test]
     fn host_matching_rules() {
