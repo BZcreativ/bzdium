@@ -163,7 +163,11 @@ pub fn probe_script(service_id: &str) -> String {
       done = true;
       inflight = false;
       try {{
-        window.__TAURI__.core.invoke('report_probe', {{ id: {service_id:?}, seq: seq, ok: ok ? 1 : 0 }});
+        // invoke returns a PROMISE: try/catch only sees synchronous throws,
+        // so an IPC failure must be caught via .catch or it surfaces as an
+        // unhandled rejection in the page's console. Expected loss.
+        var p = window.__TAURI__.core.invoke('report_probe', {{ id: {service_id:?}, seq: seq, ok: ok ? 1 : 0 }});
+        if (p && typeof p.catch === 'function') {{ p.catch(function () {{}}); }}
       }} catch (e) {{}}
     }};
     try {{
@@ -452,6 +456,9 @@ mod tests {
             "probe must bypass the HTTP cache"
         );
         assert!(script.contains("AbortSignal.timeout"));
+        // invoke() returns a promise: the report must attach .catch, or an
+        // IPC failure surfaces as an unhandled rejection in the page console.
+        assert!(script.contains(".catch("));
     }
 
     #[test]

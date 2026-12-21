@@ -55,7 +55,12 @@ pub fn init_script(service_id: &str) -> String {
       var title = document.title || '';
       if (title !== last) {{
         last = title;
-        window.__TAURI__.core.invoke('report_title', {{ id: {service_id:?}, title: title }});
+        // invoke returns a PROMISE: try/catch only sees synchronous throws,
+        // so an IPC failure (service deleted mid-flight, endpoint error)
+        // would otherwise land as an unhandled rejection in the page's
+        // console every 3 s. The rejection is expected telemetry loss.
+        var p = window.__TAURI__.core.invoke('report_title', {{ id: {service_id:?}, title: title }});
+        if (p && typeof p.catch === 'function') {{ p.catch(function () {{}}); }}
       }}
     }} catch (e) {{}}
   }}
@@ -231,6 +236,9 @@ mod tests {
         assert!(script.contains("report_title"));
         assert!(script.contains("\"00000000-0000-4000-8000-00000000abc1\""));
         assert!(script.contains("3000"));
+        // invoke() returns a promise: the script must attach .catch, or every
+        // IPC failure becomes an unhandled rejection in the page's console.
+        assert!(script.contains(".catch("));
     }
 
     #[test]

@@ -1193,7 +1193,11 @@ const FONT_SCRIPT: &str = r##"(function () {
     try {
       if (!invoke) { captureInvoke(); } // late injection (`withGlobalTauri` timing)
       if (!invoke) { return; }
-      invoke('service_menu_action', { id: ID, action: action });
+      // invoke returns a PROMISE: try/catch only sees synchronous throws, so
+      // a failed IPC call must get .catch or it surfaces as an unhandled
+      // rejection in the page's console (e.g. service deleted mid-action).
+      var p = invoke('service_menu_action', { id: ID, action: action });
+      if (p && typeof p.catch === 'function') { p.catch(function () {}); }
     } catch (e) {}
   }
 
@@ -2082,6 +2086,10 @@ mod tests {
         assert!(script.contains("contextmenu"));
         assert!(script.contains("adoptedStyleSheets"));
         assert!(script.contains("service_menu_action"));
+        // invoke() returns a promise: sendAction must attach .catch, or a
+        // failed IPC call surfaces as an unhandled rejection in the page
+        // console.
+        assert!(script.contains(".catch("));
         assert!(script.contains("__bzdiumFont"));
         assert!(script.contains("__bzdiumKeysInstalled"));
         assert!(script.contains("CSSStyleSheet"));
