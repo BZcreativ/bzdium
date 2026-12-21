@@ -68,12 +68,19 @@ name disagree -- do not bypass it.
 ## 4. Tag and push
 
     git tag v0.2.15
-    git push github main --follow-tags
-    git push forgejo main --follow-tags
+    git push github main
+    git push forgejo main
+    git push github v0.2.15
+    git push forgejo v0.2.15
 
 Create the tag **after** steps 1-3 so the tagged tree has the correct
 links. A tag that exists only locally makes every README download link
 answer 404 (that is the v0.2.14 state as of this checklist being written).
+The release tags are lightweight, and `--follow-tags` pushes annotated
+tags only — observed live on v0.2.22: both pushes reported success while
+the tag silently stayed local until pushed by name. Always push the tag
+explicitly, then confirm it with `git ls-remote --tags <remote> | grep
+v0.2.15`.
 
 ## 5. Publish
 
