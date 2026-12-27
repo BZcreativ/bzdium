@@ -58,6 +58,10 @@ webkit2gtk = "2.0"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
+# DevTools-protocol access for src/service_workers.rs. Same versions tauri and
+# wry already resolve, so nothing new enters the tree.
+webview2-com = "0.39"
+windows-core = "0.62"
 # ShellExecuteW for external links. Direct FFI instead of tauri-plugin-opener:
 # no new plugin, no new ACL permission, and the `windows` crate the plugin
 # would pull in is already in the tree via wry. windows-sys 0.61 is likewise

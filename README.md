@@ -120,6 +120,7 @@ Your logins live **only** in each service's isolated browser profile (`bzdium-da
   - **New: revoke one agent API key.** Settings → Agent API lists every key by its last characters, scope and label.
   - **New: copy a Grok answer, or delete a single Grok chat.**
   - **New: dialogs work from the keyboard.** The focus moves into a dialog, stays there, and returns when it closes. Escape closes only the dialog on top.
+  - **Fixed: Gmail no longer hangs while loading on Windows.** Gmail could open without icons, say "Not connected" and never finish loading, most often after bzdium was restarted. The cause is a WebView2 bug: Gmail's background worker can get stuck while it starts. bzdium now detects this within seconds and restarts the worker.
   - **Fixed: removing a service deletes its saved login data.** The folder was often still locked, so it stayed on disk.
   - **Fixed: services.** Disabled services stay in the sidebar and can be re-enabled. The certificate choice is kept when you add a service. A reload no longer brings back a service you just left or removed. The page watchdog no longer reloads everything when the network returns. An unreadable configuration file is backed up instead of replaced.
   - **Fixed: window and pages.** Drag-to-reorder and dropping files into chats work on Windows. The Go button opens the address you typed. The tray menu has "Show bzdium", which Linux needs to bring back a hidden window.

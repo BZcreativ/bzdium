@@ -435,6 +435,9 @@ pub fn create_service_webview(
         .add_child(builder, position, size)
         .map_err(webview_error)?;
 
+    #[cfg(windows)]
+    crate::service_workers::watch(&webview);
+
     #[cfg(target_os = "linux")]
     {
         crate::linux_layout::attach_service(&window, &webview, position, service.ignore_tls_errors)?;

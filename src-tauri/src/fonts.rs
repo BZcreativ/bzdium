@@ -1078,6 +1078,7 @@ const FONT_SCRIPT: &str = r##"(function () {
   // ---------------------------------------------------------------------------
   var sheet = null;
   var styleEl = null;
+  var sheetCss = null; // what `sheet` holds now
   var BASE_CSS = ':root, body { font-size: 16px !important; }';
 
   // Splits the generated (flat) stylesheet into individual rules so the
@@ -1146,7 +1147,12 @@ const FONT_SCRIPT: &str = r##"(function () {
     try {
       ensureSheet();
       if (sheet) {
-        sheet.replaceSync(state.css);
+        // Even identical text restyles the whole page, and this runs on every
+        // change to <head>, which pages like Gmail make constantly.
+        if (sheetCss !== state.css) {
+          sheet.replaceSync(state.css);
+          sheetCss = state.css;
+        }
         return;
       }
       if (!styleEl) { return; }

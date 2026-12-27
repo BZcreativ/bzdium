@@ -16,6 +16,8 @@ mod watchdog;
 mod webview2_runtime;
 #[cfg(target_os = "linux")]
 pub mod linux_layout;
+#[cfg(windows)]
+mod service_workers;
 
 use std::sync::Mutex;
 

@@ -267,16 +267,33 @@ fn tick(app: &AppHandle) {
     // runs its webview work on a separate thread (see webviews.rs), so no
     // locks are held across it.
     let mut reloads: Vec<String> = Vec::new();
+    let mut given_up: Vec<String> = Vec::new();
     {
         let Ok(tracks) = TRACKS.lock() else { return };
         for (label, track) in tracks.iter() {
-            if judge(track, now) != Verdict::Reload {
+            let Some(id) = label.strip_prefix("service-") else {
                 continue;
-            }
-            if let Some(id) = label.strip_prefix("service-") {
-                reloads.push(id.to_string());
+            };
+            match judge(track, now) {
+                Verdict::Reload => reloads.push(id.to_string()),
+                // Said once, in the round that crosses the threshold.
+                Verdict::GivenUp if track.misses() == MISS_THRESHOLD => given_up.push(id.to_string()),
+                _ => {}
             }
         }
+    }
+    let name_of = |id: &str| {
+        app.state::<SharedState>()
+            .lock()
+            .ok()
+            .and_then(|inner| inner.service(id).map(|s| s.name.clone()))
+            .unwrap_or_else(|| "This page".to_string())
+    };
+    for id in given_up {
+        crate::state::emit_notice(
+            app,
+            &format!("{} is still not responding after two automatic reloads. Right-click it and choose Reload to try again.", name_of(&id)),
+        );
     }
     for id in reloads {
         {
@@ -287,12 +304,7 @@ fn tick(app: &AppHandle) {
                 record_reload(track, now);
             }
         }
-        let name = app
-            .state::<SharedState>()
-            .lock()
-            .ok()
-            .and_then(|inner| inner.service(&id).map(|s| s.name.clone()))
-            .unwrap_or_else(|| "This page".to_string());
+        let name = name_of(&id);
         crate::state::emit_notice(
             app,
             &format!("{name} stopped responding — reloading it automatically."),
