@@ -109,12 +109,22 @@ Your logins live **only** in each service's isolated browser profile (`bzdium-da
 - **Portable copies** inherit the ACLs/permissions of wherever you put them. On a USB stick anyone holding the physical drive holds the profile folders — treat portable folders as sensitive.
 - **Config export** contains services + settings only — never sessions, cookies, or credentials.
 - App-written files contain no secrets: `services.json`/`settings.json` hold names, URLs, and toggles; nothing secret-shaped. Page titles are parsed to an unread count and discarded. The one credential bzdium stores on your behalf — the optional Grok API key — is encrypted with Windows DPAPI (user-scoped, additional entropy) and never rendered in full, logged, or exported.
-- **Network:** bzdium itself makes no telemetry/update calls — the only network traffic is the web content you load, plus the Grok assistant's own calls to `api.x.ai` when you use it (https, pinned host, redirects disabled). The IPC surface exposed to web pages is exactly two commands (`report_title` and `report_probe`, both bound to the calling webview, badge counts capped), enforced by Tauri capabilities + a UI Content-Security-Policy.
+- **Network:** bzdium itself makes no telemetry/update calls — the only network traffic is the web content you load, plus the Grok assistant's own calls to `api.x.ai` when you use it (https, pinned host, redirects disabled). The IPC surface exposed to web pages is exactly three commands (`report_title`, `report_probe` and `service_menu_action`, all bound to the calling webview, badge counts capped; the visible page can also switch to another service, which is how Ctrl+1–9 works), enforced by Tauri capabilities + a UI Content-Security-Policy.
 - Uploaded custom icons are validated by magic bytes (png/jpg/webp/svg ≤256 KB), stored locally, and rendered only in `<img>` contexts where SVG scripts cannot execute.
 - Developer mode (DevTools) is off by default and gated server-side.
 
 ## Release History
 
+- **v0.2.23** (keyboard switching, single-key revoke, many fixes):
+  - **New: Ctrl+1 to Ctrl+9 switch services.** The numbers follow the sidebar and skip disabled services; hover an icon to see its number. The shortcut works while you type in a page, but not while the focus is inside an embedded frame such as Gmail's compose box.
+  - **New: revoke one agent API key.** Settings → Agent API lists every key by its last characters, scope and label.
+  - **New: copy a Grok answer, or delete a single Grok chat.**
+  - **New: dialogs work from the keyboard.** The focus moves into a dialog, stays there, and returns when it closes. Escape closes only the dialog on top.
+  - **Fixed: removing a service deletes its saved login data.** The folder was often still locked, so it stayed on disk.
+  - **Fixed: services.** Disabled services stay in the sidebar and can be re-enabled. The certificate choice is kept when you add a service. A reload no longer brings back a service you just left or removed. The page watchdog no longer reloads everything when the network returns. An unreadable configuration file is backed up instead of replaced.
+  - **Fixed: window and pages.** Drag-to-reorder and dropping files into chats work on Windows. The Go button opens the address you typed. The tray menu has "Show bzdium", which Linux needs to bring back a hidden window.
+  - **Fixed: Agent API.** A `dryRun` value that is not a boolean is rejected instead of running the real action. MCP calls are written to the audit log. The first key stays on screen until you copy it. The MCP bridge survives an app restart. On portable copies, switching the API off always takes effect.
+  - **Fixed: Grok.** Answers no longer land in the wrong chat, and testing the connection no longer freezes the window.
 - **v0.2.22** (quieter consoles):
   - **Fixed: bzdium's own page helpers no longer spill errors into service consoles.** The three invisible helpers bzdium runs inside every service page (the unread-badge reporter, the stuck-page liveness probe and the per-app font menu) each report back to the app through an internal call that returns a promise — and until now a failed call (for example a service being removed mid-report) surfaced in the page's DevTools console as `Uncaught (in promise)`, indistinguishable from an error in the page itself. The badge reporter fires every 3 seconds, so one failure meant endless repeating noise. Failed calls are now caught as the deliberate telemetry loss they are; nothing about page behaviour, badges, fonts or auto-recovery changes.
 - **v0.2.21** (Google sign-in fix):
