@@ -102,6 +102,7 @@ fn disabling_stops_startup_from_listening() {
 
 #[test]
 fn the_layer_starts_switched_off() {
+    let _switch = switch_guard_blocking();
     // Fail closed: nothing serves until something explicitly enables it.
     // Other tests flip this flag, so assert the API rather than the value.
     http::set_enabled(false);
@@ -113,6 +114,7 @@ fn the_layer_starts_switched_off() {
 
 #[test]
 fn a_token_only_works_while_the_layer_is_enabled() {
+    let _switch = switch_guard_blocking();
     let dir = temp_dir();
     wire::sync_from_settings(&dir, true, false).unwrap();
     let plaintext = wire::ensure_first_token(&dir, false).unwrap().unwrap();
