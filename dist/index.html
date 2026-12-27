@@ -52,6 +52,7 @@
       <label class="grok-model-label" for="grok-history">Conversation</label>
       <select id="grok-history" aria-label="Conversation history"></select>
       <button id="grok-new-chat" class="ghost-btn" type="button">New chat</button>
+      <button id="grok-delete-chat" class="ghost-btn hidden" type="button">Delete chat</button>
     </header>
     <div id="grok-messages" role="log" aria-live="polite"></div>
     <div id="grok-callout" class="hidden">
@@ -91,7 +92,7 @@
 
   <!-- Add-Service modal -->
   <div id="add-modal" class="modal-overlay hidden">
-    <div class="modal" role="dialog" aria-labelledby="add-modal-title">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="add-modal-title">
       <h2 id="add-modal-title">Add service</h2>
       <div id="recipe-grid" class="recipe-grid"></div>
       <form id="add-form">
@@ -120,7 +121,7 @@
 
   <!-- Edit-Service modal -->
   <div id="edit-modal" class="modal-overlay hidden">
-    <div class="modal" role="dialog" aria-labelledby="edit-modal-title">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="edit-modal-title">
       <h2 id="edit-modal-title">Edit service</h2>
       <form id="edit-form">
         <div class="icon-editor">
@@ -334,6 +335,7 @@
                 <p class="agent-note hidden" id="agent-token-note">
                   Copy this key now; it is shown only once and cannot be recovered.
                 </p>
+                <ul id="agent-keys" class="agent-keys" aria-label="Existing API keys"></ul>
                 <div class="config-actions agent-actions">
                   <button type="button" id="agent-new-token-btn" class="ghost-btn">New API key…</button>
                   <button type="button" id="agent-admin-token-btn" class="ghost-btn hidden">New admin key…</button>
@@ -393,7 +395,7 @@
                   <button type="button" id="grok-open-site" class="ghost-btn">grok.com…</button>
                   <button type="button" id="grok-clear-history" class="ghost-btn">Delete chat history…</button>
                 </div>
-                <p class="form-error hidden" id="grok-error"></p>
+                <p class="form-error hidden" id="grok-settings-error"></p>
               </div>
             </section>
           </div>
@@ -421,7 +423,7 @@
 
   <!-- Confirm modal -->
   <div id="confirm-modal" class="modal-overlay hidden">
-    <div class="modal modal-narrow" role="alertdialog" aria-labelledby="confirm-text">
+    <div class="modal modal-narrow" role="alertdialog" aria-modal="true" aria-labelledby="confirm-text">
       <p id="confirm-text" class="confirm-text"></p>
       <div class="modal-actions">
         <button type="button" class="ghost-btn" id="confirm-cancel">Cancel</button>

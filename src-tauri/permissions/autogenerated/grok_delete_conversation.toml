@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-grok-delete-conversation"
+description = "Enables the grok_delete_conversation command without any pre-configured scope."
+commands.allow = ["grok_delete_conversation"]
+
+[[permission]]
+identifier = "deny-grok-delete-conversation"
+description = "Denies the grok_delete_conversation command without any pre-configured scope."
+commands.deny = ["grok_delete_conversation"]

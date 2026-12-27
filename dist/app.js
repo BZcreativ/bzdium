@@ -204,7 +204,7 @@
   function cmd(name, args) {
     var p = hasTauri ? tauri.core.invoke(name, args) : mockInvoke(name, args || {});
     return p.catch(function (err) {
-      toast(typeof err === "string" ? err : String((err && err.message) || err));
+      toast(typeof err === "string" ? err : String((err && err.message) || err), true);
       throw err;
     });
   }
@@ -351,9 +351,9 @@
     document.body.classList.toggle("light", !darkUi);
   }
 
-  function toast(message) {
+  function toast(message, isError) {
     var el = document.createElement("div");
-    el.className = "toast";
+    el.className = isError ? "toast error" : "toast";
     el.textContent = message;
     toastContainer.appendChild(el);
     setTimeout(function () { el.classList.add("fading"); }, 3600);
@@ -380,12 +380,15 @@
     logoBadge.textContent = formatBadge(total);
     logoBadge.classList.toggle("hidden", total <= 0);
 
-    // Service list (state.services is already sorted by order; disabled
-    // services are hidden — they have no webview and cannot be activated).
+    // Service list (state.services is already sorted by order). Disabled
+    // services stay listed, dimmed: this is the only place that leads to
+    // Edit, so hiding them would make disabling permanent.
     serviceList.textContent = "";
+    var position = 0;
     (state.services || []).forEach(function (service) {
-      if (service.enabled === false) return;
-      serviceList.appendChild(buildServiceItem(service, state.activeServiceId));
+      var item = buildServiceItem(service, state.activeServiceId);
+      if (service.enabled !== false && ++position <= 9) item.title += " (Ctrl+" + position + ")";
+      serviceList.appendChild(item);
     });
 
     // Empty state.
@@ -429,6 +432,10 @@
     btn.style.setProperty("--hue", String(hashString(service.name || "") % 360));
     if (service.id === activeServiceId) btn.classList.add("active");
     if (service.hibernated) btn.classList.add("hibernated");
+    if (service.enabled === false) {
+      btn.classList.add("disabled");
+      btn.title += " (disabled; click to edit)";
+    }
 
     var icon = buildIconEl(service);
     btn.appendChild(icon);
@@ -455,6 +462,7 @@
     }
 
     btn.addEventListener("click", function () {
+      if (service.enabled === false) { openEditModal(service); return; }
       cmd("set_active_service", { id: service.id }).catch(function () {});
     });
     btn.addEventListener("contextmenu", function (e) {
@@ -499,7 +507,17 @@
   function openContextMenu(service, x, y) {
     contextMenu.textContent = "";
 
-    if (service.kind === "grokApi") {
+    if (service.enabled === false) {
+      // No page is loaded, so every page action would be a dead control.
+      addCtxItem("Edit", false, function () { openEditModal(service); });
+      addCtxSep();
+      addCtxItem("Remove", true, function () {
+        openConfirm(
+          "Remove “" + service.name + "”? Its saved data on this device is deleted too.",
+          function () { cmd("remove_service", { id: service.id }).catch(function () {}); }
+        );
+      });
+    } else if (service.kind === "grokApi") {
       // The native assistant has no page: navigation/hibernation entries
       // would be dead controls, so it gets its own menu instead.
       addCtxItem("New chat", false, function () {
@@ -526,7 +544,14 @@
       addCtxItem("Remove", true, function () {
         openConfirm(
           "Remove “" + service.name + "”? Its locally stored conversation history is deleted too.",
-          function () { cmd("remove_service", { id: service.id }).catch(function () {}); }
+          function () {
+            grokEndStream(true);
+            cmd("remove_service", { id: service.id }).then(function (state) {
+              // The backend deletes the shared history with the last assistant.
+              var left = (state.services || []).some(function (s) { return s.kind === "grokApi"; });
+              if (!left) grokForgetConversations();
+            }).catch(function () {});
+          }
         );
       });
     } else {
@@ -642,6 +667,7 @@
       // id vanished, drop the gesture instead of mangling the order.
       if (from === -1 || to === -1) { draggedId = null; return; }
       orderedIds.splice(from, 1);
+      if (from < to) to--; // removing the dragged id shifted the target up
       orderedIds.splice(to + (before ? 0 : 1), 0, draggedId);
       draggedId = null;
       cmd("reorder_services", { orderedIds: orderedIds }).catch(function () {});
@@ -654,13 +680,54 @@
     });
   }
 
+  // Without this, a file dropped anywhere on the shell would navigate this
+  // webview to the file and replace the whole app UI.
+  ["dragover", "drop"].forEach(function (type) {
+    document.addEventListener(type, function (e) {
+      if (draggedId) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "none";
+    });
+  });
+
   /* ---------------- Modals ---------------- */
 
   var modals = ["add-modal", "edit-modal", "settings-modal", "confirm-modal"];
 
-  function openModal(id) { $(id).classList.remove("hidden"); refreshOverlay(); }
-  function closeModal(id) { $(id).classList.add("hidden"); refreshOverlay(); }
-  function closeAllModals() { modals.forEach(closeModal); }
+  var modalOpener = {}; // modal id -> element that gets the focus back
+
+  function openModal(id) {
+    modalOpener[id] = document.activeElement;
+    $(id).classList.remove("hidden");
+    refreshInert();
+    refreshOverlay();
+    // First control; callers with a better starting point focus it afterwards.
+    var first = $(id).querySelector("button, input:not([type=hidden])");
+    if (first) first.focus();
+  }
+  function closeModal(id) {
+    var wasOpen = !$(id).classList.contains("hidden");
+    $(id).classList.add("hidden");
+    refreshInert();
+    refreshOverlay();
+    if (wasOpen && modalOpener[id] && modalOpener[id].isConnected) modalOpener[id].focus();
+  }
+  function topModal() {
+    return modals.filter(function (id) { return !$(id).classList.contains("hidden"); }).pop();
+  }
+  /* Backs out of a dialog. Confirm goes through its Cancel button, so the
+   * caller's cancel handling runs however the user leaves. */
+  function dismissModal(id) {
+    if (id === "confirm-modal") $("confirm-cancel").click();
+    else closeModal(id);
+  }
+  /* Only the top dialog takes focus and clicks. Toasts stay announced. */
+  function refreshInert() {
+    var top = topModal();
+    Array.prototype.forEach.call(document.body.children, function (el) {
+      el.inert = !!top && el.id !== top && el.id !== "toast-container";
+    });
+  }
   function anyModalOpen() {
     return modals.some(function (id) { return !$(id).classList.contains("hidden"); });
   }
@@ -680,7 +747,7 @@
 
   modals.forEach(function (id) {
     $(id).addEventListener("mousedown", function (e) {
-      if (e.target === this) closeModal(id);
+      if (e.target === this) dismissModal(id);
     });
   });
   document.querySelectorAll("[data-close]").forEach(function (btn) {
@@ -1019,8 +1086,8 @@
     var targetTab = (typeof initialTab === "string")
       ? initialTab
       : (typeof preferredFontId === "string" ? "fonts" : "general");
-    selectSettingsTab(targetTab, false);
     openModal("settings-modal");
+    selectSettingsTab(targetTab, true);
   }
 
   /* ----- WebView2 runtime pin (Windows only) -----
@@ -1082,6 +1149,37 @@
     }
   }
 
+  function renderAgentKeys() {
+    var list = $("agent-keys");
+    list.textContent = "";
+    (agentStatus.tokens || []).forEach(function (key) {
+      var row = document.createElement("li");
+      row.className = "agent-row";
+      var name = document.createElement("code");
+      name.textContent = "…" + key.suffix + "  " + key.scope + "  " + key.label;
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ghost-btn agent-mini";
+      btn.textContent = "Revoke";
+      btn.setAttribute("aria-label", "Revoke key ending in " + key.suffix);
+      btn.addEventListener("click", function () {
+        openConfirm("Revoke the key ending in " + key.suffix + "? Any agent using it stops working immediately.", function () {
+          cmd("revoke_agent_token", { suffix: key.suffix }).then(function () {
+            if (agentTokenShown && agentTokenShown.slice(-key.suffix.length) === key.suffix) {
+              agentTokenShown = null;
+              $("agent-token-note").classList.add("hidden");
+            }
+            toast("Key revoked.");
+            refreshAgentPanel();
+          }).catch(function () {});
+        }, "Revoke");
+      });
+      row.appendChild(name);
+      row.appendChild(btn);
+      list.appendChild(row);
+    });
+  }
+
   function refreshAgentPanel() {
     var on = $("set-agent-access").checked;
     $("agent-panel").classList.toggle("hidden", !on);
@@ -1096,6 +1194,7 @@
       // button would just produce an error the user cannot act on.
       $("agent-admin-token-btn").classList.toggle("hidden", !st.allowAdminScope);
       renderAgentToken();
+      renderAgentKeys();
     }).catch(function () {});
   }
 
@@ -1106,7 +1205,7 @@
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(agentTokenShown).then(function () {
         toast("API key copied");
-      }).catch(function () { toast("Could not copy; select the key manually."); });
+      }).catch(function () { toast("Could not copy; select the key manually.", true); });
     }
   });
 
@@ -1220,6 +1319,8 @@
       $("settings-error").classList.remove("hidden");
       return;
     }
+    var agentTurnedOn = $("set-agent-access").checked &&
+      !(currentState && currentState.settings && currentState.settings.agentAccess);
     var prevRuntime = (currentState && currentState.settings && currentState.settings.webview2RuntimeFolder) || null;
     // Options load asynchronously on modal open; if they have not arrived
     // yet, keep the stored pin instead of silently clearing it.
@@ -1240,7 +1341,14 @@
         grokModel: $("set-grok-model").value || null
       }
     }).then(function () {
-      closeModal("settings-modal");
+      if (agentTurnedOn) {
+        // This save may have created the first API key, which is shown only
+        // once: stay open on the panel that displays it.
+        selectSettingsTab("agent", false);
+        refreshAgentPanel();
+      } else {
+        closeModal("settings-modal");
+      }
       // The runtime pin is read once at startup; a change needs a restart.
       if (runtimeFolder !== prevRuntime) {
         toast("WebView2 runtime pin saved. Restart bzdium to apply it.");
@@ -1312,6 +1420,7 @@
 
   function grokShowError(message, opts) {
     $("grok-error-text").textContent = message;
+    $("grok-callout-text").textContent = message;
     $("grok-error").classList.remove("hidden");
     $("grok-retry").classList.toggle("hidden", !(opts && opts.retryable));
     $("grok-callout").classList.toggle("hidden", !(opts && opts.needKey));
@@ -1342,7 +1451,7 @@
         grok.models = res.models;
         grok.backendDefault = res.defaultModel || res.models[0];
       } else if (res && res.error && res.error.kind !== "auth") {
-        toast(res.error.message || "Grok connection test failed.");
+        toast(res.error.message || "Grok connection test failed.", true);
       }
       grok.keyConfigured = !(res && res.error && res.error.kind === "auth");
       renderGrokHeader();
@@ -1376,7 +1485,6 @@
 
   function refreshGrokChat(activeService) {
     ensureGrokData();
-    grokResetError();
     $("grok-heading").textContent = activeService.name || "Grok";
     var icon = $("grok-title-icon");
     icon.textContent = "";
@@ -1421,6 +1529,7 @@
       modelSel.appendChild(only);
     }
 
+    $("grok-delete-chat").classList.toggle("hidden", !grok.currentId);
     var hist = $("grok-history");
     hist.textContent = "";
     var newOpt = document.createElement("option");
@@ -1447,6 +1556,19 @@
       meta.className = "grok-msg-meta";
       meta.textContent = msg.meta;
       el.appendChild(meta);
+    }
+    if (msg.role === "assistant" && !streaming && msg.content) {
+      var copy = document.createElement("button");
+      copy.type = "button";
+      copy.className = "ghost-btn grok-copy";
+      copy.textContent = "Copy";
+      copy.setAttribute("aria-label", "Copy this answer");
+      copy.addEventListener("click", function () {
+        navigator.clipboard.writeText(msg.content)
+          .then(function () { toast("Answer copied"); })
+          .catch(function () { toast("Could not copy; select the text manually.", true); });
+      });
+      el.appendChild(copy);
     }
     return el;
   }
@@ -1538,6 +1660,7 @@
   }
 
   function grokRequest(model, messages) {
+    grokResetError();
     grok.streaming = true;
     grok.requestId = grokNewId();
     grok.lastRequest = { model: model, messages: messages };
@@ -1601,6 +1724,7 @@
     var msgs = grokMessages();
     var last = msgs[msgs.length - 1];
     if (last && last.role === "assistant" && !last.content) msgs.pop();
+    else grokPersist(); // keep the partial answer that is on screen
     // Permanent failures (bad key, no credits, retired model) must not
     // leave a Retry path that can only fail the same way again.
     var permanent = payload.kind === "auth" || payload.kind === "credits" || payload.kind === "model";
@@ -1611,7 +1735,18 @@
     renderGrokMessages();
   }
 
+  /* Answers are appended to the conversation on screen, so a running one must
+   * end before the user switches away. `discard` skips saving what arrived. */
+  function grokEndStream(discard) {
+    if (!grok.streaming) return;
+    cmd("grok_cancel_request", { requestId: grok.requestId }).catch(function () {});
+    grok.streaming = false;
+    grok.requestId = null;
+    if (!discard) grokPersist();
+  }
+
   function grokStartNewChat() {
+    grokEndStream();
     grok.currentId = null;
     grok.draft = [];
     grokResetError();
@@ -1620,13 +1755,18 @@
     $("grok-input").focus();
   }
 
+  function grokForgetConversations() {
+    grok.conversations = [];
+    grok.currentId = null;
+    grok.draft = [];
+    renderGrokHeader();
+    renderGrokMessages();
+  }
+
   function grokClearHistory() {
+    grokEndStream(true);
     cmd("grok_clear_history").then(function () {
-      grok.conversations = [];
-      grok.currentId = null;
-      grok.draft = [];
-      renderGrokHeader();
-      renderGrokMessages();
+      grokForgetConversations();
       toast("Grok conversation history deleted.");
     }).catch(function () {});
   }
@@ -1645,10 +1785,26 @@
     if (grok.requestId) cmd("grok_cancel_request", { requestId: grok.requestId }).catch(function () {});
   });
   $("grok-new-chat").addEventListener("click", grokStartNewChat);
+  $("grok-delete-chat").addEventListener("click", function () {
+    var id = grok.currentId;
+    var conv = grokConv();
+    if (!conv) return;
+    openConfirm("Delete the chat “" + (conv.title || "(untitled)") + "”? This cannot be undone.", function () {
+      grokEndStream(true);
+      cmd("grok_delete_conversation", { id: id }).then(function () {
+        grok.conversations = grok.conversations.filter(function (c) { return c.id !== id; });
+        if (grok.currentId === id) grokStartNewChat();
+        else renderGrokHeader();
+      }).catch(function () {});
+    }, "Delete");
+  });
   $("grok-history").addEventListener("change", function () {
-    grok.currentId = this.value || null;
+    var picked = this.value || null; // ending a stream may rebuild the list
+    grokEndStream();
+    grok.currentId = picked;
     grok.draft = [];
     grokResetError();
+    renderGrokHeader();
     renderGrokMessages();
     $("grok-input").focus();
   });
@@ -1658,6 +1814,10 @@
   $("grok-retry").addEventListener("click", function () {
     grokResetError();
     if (grok.lastRequest && !grok.streaming) {
+      // The request is resent from the user's message, so a partial answer to
+      // it is replaced rather than continued.
+      var msgs = grokMessages();
+      if (msgs.length && msgs[msgs.length - 1].role === "assistant") msgs.pop();
       grokRequest(grok.lastRequest.model, grok.lastRequest.messages);
     }
   });
@@ -1725,7 +1885,7 @@
   $("grok-key-save").addEventListener("click", function () {
     var key = $("grok-key-input").value;
     if (!key.trim()) {
-      var errEl = $("grok-error");
+      var errEl = $("grok-settings-error");
       errEl.textContent = "Paste an API key first (it starts with “xai-”).";
       errEl.classList.remove("hidden");
       return;
@@ -1733,12 +1893,13 @@
     cmd("grok_save_key", { key: key }).then(function (status) {
       $("grok-key-input").value = "";
       renderGrokKeyState(status);
-      var errEl = $("grok-error");
+      var errEl = $("grok-settings-error");
       errEl.classList.add("hidden");
+      grokResetError();
       toast("API key saved. Stored encrypted, never shown in full again.");
       grokTestConnection();
     }).catch(function (e) {
-      var errEl = $("grok-error");
+      var errEl = $("grok-settings-error");
       errEl.textContent = typeof e === "string" ? e : "Could not save the key.";
       errEl.classList.remove("hidden");
     });
@@ -1766,11 +1927,11 @@
     refreshGrokModels().then(function (res) {
       if (res && res.ok) {
         $("grok-connection").textContent = "OK, " + res.models.length + " model(s) available";
-        var errEl = $("grok-error");
+        var errEl = $("grok-settings-error");
         errEl.classList.add("hidden");
       } else if (res && res.error) {
         $("grok-connection").textContent = "Failed";
-        var errEl = $("grok-error");
+        var errEl = $("grok-settings-error");
         errEl.textContent = res.error.message || "Connection test failed.";
         errEl.classList.remove("hidden");
       }
@@ -2600,10 +2761,15 @@
     // available as a configured font shortcut.
     if (e.key === "Escape" && (anyModalOpen() || !contextMenu.classList.contains("hidden"))) {
       if (!contextMenu.classList.contains("hidden")) closeContextMenu();
-      else closeAllModals();
+      else dismissModal(topModal());
       return;
     }
     handleShellFontShortcut(e);
+    var digit = /^Digit([1-9])$/.exec(e.code || "");
+    if (digit && e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && !e.defaultPrevented && !anyModalOpen()) {
+      e.preventDefault();
+      cmd("switch_service", { number: Number(digit[1]) }).catch(function () {});
+    }
   });
 
   /* ---------------- URL bar ---------------- */
@@ -2647,8 +2813,8 @@
     var raw = urlInput.value.trim();
     if (raw && !/^https?:\/\//i.test(raw)) raw = "https://" + raw;
     var u;
-    try { u = new URL(raw); } catch (e) { toast("Enter a valid URL."); return; }
-    if (u.protocol !== "https:") { toast("URL must start with https://"); return; }
+    try { u = new URL(raw); } catch (e) { toast("Enter a valid URL.", true); return; }
+    if (u.protocol !== "https:") { toast("URL must start with https://", true); return; }
     cmd("navigate_url", { id: currentState.activeServiceId, url: u.href }).catch(function () {});
     urlInput.blur();
   }
@@ -2662,6 +2828,9 @@
     if (e.key === "Enter") { e.preventDefault(); submitUrl(); }
     else if (e.key === "Escape") { urlInput.blur(); }
   });
+  // Keep focus in the input: its blur handler restores the current URL, which
+  // would then be submitted instead of the typed one.
+  urlGo.addEventListener("mousedown", function (e) { e.preventDefault(); });
   urlGo.addEventListener("click", submitUrl);
 
   /* Home: back to the active service's configured URL (same action as the
@@ -2715,6 +2884,8 @@
       .catch(function () {});
     tauri.event.listen("grok-error", function (e) { grokHandleError(e.payload); })
       .catch(function () {});
+    // The backend remembers an open overlay; a reload of this webview has none.
+    tauri.core.invoke("set_overlay_mode", { open: false }).catch(function () {});
     // Brand manifest first so the initial render can resolve brand icons.
     loadBrandManifest()
       .then(function () { return cmd("get_state"); })

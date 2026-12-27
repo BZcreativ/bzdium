@@ -681,6 +681,16 @@ pub fn save_conversation(data_dir: &Path, conversation: GrokConversation) -> Res
     crate::storage::save_json(&history_file(data_dir), &all)
 }
 
+pub fn delete_conversation(data_dir: &Path, id: &str) -> Result<(), String> {
+    let mut all = load_conversations(data_dir);
+    let before = all.len();
+    all.retain(|c| c.id != id);
+    if all.len() == before {
+        return Ok(());
+    }
+    crate::storage::save_json(&history_file(data_dir), &all)
+}
+
 pub fn clear_conversations(data_dir: &Path) -> Result<(), String> {
     let path = history_file(data_dir);
     if path.exists() {
@@ -721,24 +731,38 @@ impl CancelGuard {
         CancelGuard { request_id: request_id.to_string(), handle: handle as isize }
     }
 
-    fn matches(&self) -> bool {
-        ACTIVE_REQUESTS
-            .lock()
-            .map(|map| map.get(&self.request_id) == Some(&self.handle))
-            .unwrap_or(false)
+    /// Unregisters the request. True when the caller still owns the handle and
+    /// must close it; false when `grok_cancel_request` already did. Closing it
+    /// a second time could hit an unrelated handle that reuses the value.
+    fn release(self) -> bool {
+        let Ok(mut map) = ACTIVE_REQUESTS.lock() else {
+            return false;
+        };
+        if map.get(&self.request_id) == Some(&self.handle) {
+            map.remove(&self.request_id);
+            return true;
+        }
+        false
     }
 }
 
-impl Drop for CancelGuard {
-    fn drop(&mut self) {
-        if self.matches() {
-            if let Ok(mut map) = ACTIVE_REQUESTS.lock() {
-                if map.get(&self.request_id) == Some(&self.handle) {
-                    map.remove(&self.request_id);
-                }
-            }
-        }
+#[cfg(windows)]
+const ERROR_WINHTTP_OPERATION_CANCELLED: u32 = 12017;
+
+/// Closes one request's handles. Returns the error code to report: a call that
+/// failed because the user cancelled can surface as any code (an invalid
+/// handle, for one), so a cancelled request always reports the cancellation.
+#[cfg(windows)]
+unsafe fn close_request(guard: Option<CancelGuard>, handles: [*mut std::ffi::c_void; 3], code: u32) -> u32 {
+    use windows_sys::Win32::Networking::WinHttp::WinHttpCloseHandle;
+    let [request, connection, session] = handles;
+    let owned = guard.map_or(true, CancelGuard::release);
+    if owned {
+        WinHttpCloseHandle(request);
     }
+    WinHttpCloseHandle(connection);
+    WinHttpCloseHandle(session);
+    if owned { code } else { ERROR_WINHTTP_OPERATION_CANCELLED }
 }
 
 /// WinHTTP error -> GrokError (message contains status codes only).
@@ -748,7 +772,6 @@ fn transport_error(call: &str, code: u32) -> GrokError {
     const ERROR_WINHTTP_NAME_NOT_RESOLVED: u32 = 12007;
     const ERROR_WINHTTP_CANNOT_CONNECT: u32 = 12029;
     const ERROR_WINHTTP_CONNECTION_ERROR: u32 = 12030;
-    const ERROR_WINHTTP_OPERATION_CANCELLED: u32 = 12017;
     let kind = match code {
         ERROR_WINHTTP_TIMEOUT => GrokErrorKind::Timeout,
         ERROR_WINHTTP_OPERATION_CANCELLED => GrokErrorKind::Cancelled,
@@ -866,18 +889,12 @@ fn winhttp_request(
         );
         if sent == 0 {
             let err = last_os_error();
-            drop(cancel_guard);
-            WinHttpCloseHandle(request);
-            WinHttpCloseHandle(connection);
-            WinHttpCloseHandle(session);
+            let err = close_request(cancel_guard, [request, connection, session], err);
             return Err(transport_error("send", err));
         }
         if WinHttpReceiveResponse(request, std::ptr::null_mut()) == 0 {
             let err = last_os_error();
-            drop(cancel_guard);
-            WinHttpCloseHandle(request);
-            WinHttpCloseHandle(connection);
-            WinHttpCloseHandle(session);
+            let err = close_request(cancel_guard, [request, connection, session], err);
             return Err(transport_error("receive", err));
         }
 
@@ -893,19 +910,17 @@ fn winhttp_request(
         ) == 0
         {
             let err = last_os_error();
-            drop(cancel_guard);
-            WinHttpCloseHandle(request);
-            WinHttpCloseHandle(connection);
-            WinHttpCloseHandle(session);
+            let err = close_request(cancel_guard, [request, connection, session], err);
             return Err(transport_error("query-status", err));
         }
 
         let mut body_out: Vec<u8> = Vec::new();
-        let mut read_error: Option<GrokError> = None;
+        let mut read_error: Option<(&str, u32)> = None;
+        let mut too_large = false;
         loop {
             let mut available: u32 = 0;
             if WinHttpQueryDataAvailable(request, &mut available) == 0 {
-                read_error = Some(transport_error("query-data", last_os_error()));
+                read_error = Some(("query-data", last_os_error()));
                 break;
             }
             if available == 0 {
@@ -915,7 +930,7 @@ fn winhttp_request(
             let mut chunk = vec![0u8; available];
             let mut read: u32 = 0;
             if WinHttpReadData(request, chunk.as_mut_ptr() as *mut _, available as u32, &mut read) == 0 {
-                read_error = Some(transport_error("read", last_os_error()));
+                read_error = Some(("read", last_os_error()));
                 break;
             }
             if read == 0 {
@@ -925,20 +940,18 @@ fn winhttp_request(
             on_data(chunk);
             body_out.extend_from_slice(chunk);
             if body_out.len() > 64 * 1024 * 1024 {
-                read_error = Some(GrokError::new(GrokErrorKind::Unknown, "Response exceeded 64 MB."));
+                too_large = true;
                 break;
             }
         }
 
-        // Unregister FIRST: after the handle is closed a racing cancel must
-        // not try to close the same (possibly recycled) value again.
-        drop(cancel_guard);
-        WinHttpCloseHandle(request);
-        WinHttpCloseHandle(connection);
-        WinHttpCloseHandle(session);
-
-        if let Some(err) = read_error {
-            return Err(err);
+        let (call, code) = read_error.unwrap_or_default();
+        let code = close_request(cancel_guard, [request, connection, session], code);
+        if read_error.is_some() {
+            return Err(transport_error(call, code));
+        }
+        if too_large {
+            return Err(GrokError::new(GrokErrorKind::Unknown, "Response exceeded 64 MB."));
         }
         Ok(HttpResponse { status: status as u16, body: body_out })
     }
@@ -1162,7 +1175,9 @@ pub fn grok_delete_key(state: State<'_, SharedState>) -> Result<KeyStatus, Strin
 
 /// Connection test + live model list. Never bills tokens; a wrong key is
 /// reported as an auth error, not a network error.
-#[tauri::command]
+/// `async`: the blocking request must not run on the main thread, where it
+/// would freeze the whole window until the network answers.
+#[tauri::command(async)]
 pub fn grok_test_connection(state: State<'_, SharedState>) -> Result<TestConnectionResult, GrokError> {
     let data_dir = state
         .lock()
@@ -1253,6 +1268,12 @@ pub fn grok_save_conversation(
 }
 
 #[tauri::command]
+pub fn grok_delete_conversation(state: State<'_, SharedState>, id: String) -> Result<(), String> {
+    let data_dir = state.lock().map_err(|e| e.to_string())?.data_dir.clone();
+    delete_conversation(&data_dir, &id)
+}
+
+#[tauri::command]
 pub fn grok_clear_history(state: State<'_, SharedState>) -> Result<(), String> {
     let data_dir = state.lock().map_err(|e| e.to_string())?.data_dir.clone();
     clear_conversations(&data_dir)
@@ -1306,6 +1327,33 @@ mod tests {
         assert_eq!(mask_key("tiny"), "••••");
         let masked = mask_key(key);
         assert!(!masked.contains("Abcdefgh"), "mask leaked the key middle");
+    }
+
+    #[test]
+    fn deleting_a_conversation_keeps_the_others() {
+        let dir = std::env::temp_dir().join(format!("bzdium-grok-del-{}", uuid::Uuid::new_v4()));
+        for id in ["a", "b"] {
+            let conversation = serde_json::from_value(serde_json::json!({
+                "id": id, "title": id, "model": "m", "createdAt": 1, "updatedAt": 1, "messages": []
+            }))
+            .unwrap();
+            save_conversation(&dir, conversation).unwrap();
+        }
+        delete_conversation(&dir, "a").unwrap();
+        delete_conversation(&dir, "a").unwrap();
+        let left: Vec<String> = load_conversations(&dir).into_iter().map(|c| c.id).collect();
+        assert_eq!(left, ["b"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_cancelled_request_is_not_closed_twice() {
+        let handle = 0x10 as *mut std::ffi::c_void;
+        assert!(CancelGuard::register("finished", handle).release());
+        let guard = CancelGuard::register("cancelled", handle);
+        // what grok_cancel_request does before it closes the handle
+        ACTIVE_REQUESTS.lock().unwrap().remove("cancelled");
+        assert!(!guard.release());
     }
 
     #[test]

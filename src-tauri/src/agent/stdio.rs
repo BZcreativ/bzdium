@@ -264,6 +264,16 @@ pub fn http_error_response(status: u16, body: &str) -> Value {
     })
 }
 
+/// Addresses a bridge-made error to the request it answers, so the client can
+/// match it instead of waiting for a timeout. None for a notification (an
+/// object with no id), which must never get a response.
+fn reply_to(request: &Value, mut error: Value) -> Option<String> {
+    if let Some(object) = request.as_object() {
+        error["id"] = object.get("id")?.clone();
+    }
+    Some(error.to_string())
+}
+
 /// Handles one input line. Returns the exact line to write back, or None when
 /// the line is blank (nothing to answer).
 ///
@@ -275,7 +285,7 @@ pub fn handle_line(line: &str, port: u16, token: &str) -> Option<String> {
         return None;
     }
     let response = match serde_json::from_str::<Value>(trimmed) {
-        Ok(_payload) => match post_jsonrpc(port, token, trimmed) {
+        Ok(payload) => match post_jsonrpc(port, token, trimmed) {
             Ok(resp) if (200..300).contains(&resp.status) => {
                 if resp.body.trim().is_empty() {
                     // A notification: accepted with no response object.
@@ -283,12 +293,14 @@ pub fn handle_line(line: &str, port: u16, token: &str) -> Option<String> {
                 }
                 resp.body
             }
-            Ok(resp) => http_error_response(resp.status, &resp.body).to_string(),
-            Err(e) => not_running(
-                "Start the bzdium desktop app, wait for its window to appear, then retry.",
-                json!({ "reason": e, "port": port }),
-            )
-            .to_string(),
+            Ok(resp) => return reply_to(&payload, http_error_response(resp.status, &resp.body)),
+            Err(e) => {
+                let error = not_running(
+                    "Start the bzdium desktop app, wait for its window to appear, then retry.",
+                    json!({ "reason": e, "port": port }),
+                );
+                return reply_to(&payload, error);
+            }
         },
         Err(e) => json!({
             "jsonrpc": "2.0",
@@ -317,25 +329,15 @@ pub fn startup_failure(reason: &str, suggestion: &str) -> Value {
 /// Never initialises Tauri. One JSON-RPC request per input line, one response
 /// per output line, which is what MCP stdio transport specifies.
 pub fn run_stdio_bridge() -> i32 {
-    let (port, token) = match (resolve_port(), resolve_token()) {
-        (Ok(p), Ok(t)) => (p, t),
-        (port, token) => {
-            // Both failures are reported on stdout as a valid JSON-RPC error,
-            // because a client is reading stdout as a protocol stream and a
-            // bare stderr message would look like a hang.
-            let reason = match (port, token) {
-                (Err(e), _) => e,
-                (_, Err(e)) => e,
-                _ => unreachable!("a failure in either arm is handled above"),
-            };
-            let suggestion = if reason.contains(TOKEN_ENV) {
-                format!(
-                    "Mint an agent token in bzdium Settings, then run the bridge with {TOKEN_ENV} set to it."
-                )
-            } else {
-                "Start the bzdium desktop app and enable the Agent Access API in Settings, then retry."
-                    .to_string()
-            };
+    let token = match resolve_token() {
+        Ok(t) => t,
+        Err(reason) => {
+            // Reported on stdout as a valid JSON-RPC error, because a client
+            // is reading stdout as a protocol stream and a bare stderr message
+            // would look like a hang.
+            let suggestion = format!(
+                "Mint an agent token in bzdium Settings, then run the bridge with {TOKEN_ENV} set to it."
+            );
             let mut out = std::io::stdout().lock();
             let _ = writeln!(out, "{}", startup_failure(&reason, &suggestion));
             let _ = out.flush();
@@ -350,7 +352,17 @@ pub fn run_stdio_bridge() -> i32 {
             Ok(l) => l,
             Err(_) => break,
         };
-        if let Some(response) = handle_line(&line, port, &token) {
+        // Looked up per request: bzdium gets a new port on every start, and it
+        // may be started or restarted while the client keeps this bridge open.
+        let response = match resolve_port() {
+            Ok(port) => handle_line(&line, port, &token),
+            Err(reason) => serde_json::from_str::<Value>(&line).ok().and_then(|request| {
+                let suggestion =
+                    "Start the bzdium desktop app and enable the Agent Access API in Settings, then retry.";
+                reply_to(&request, startup_failure(&reason, suggestion))
+            }),
+        };
+        if let Some(response) = response {
             // A write failure means the client closed the pipe: stop quietly.
             if writeln!(stdout, "{response}").is_err() {
                 return 0;
@@ -493,6 +505,9 @@ mod tests {
         let v: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["error"]["data"]["agentCode"], NOT_RUNNING_CODE);
         assert!(v["error"]["data"]["suggestion"].as_str().unwrap().contains("Start"));
+        assert_eq!(v["id"], 1, "the client must be able to match the error to its request");
+        // a notification gets no response, not even a failure
+        assert!(handle_line("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}", 1, "bzd_agt_x").is_none());
     }
 
     #[test]

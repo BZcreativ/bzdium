@@ -107,19 +107,37 @@ pub fn atomic_write_bytes(path: &Path, contents: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// Loads JSON from `path`, returning `T::default()` when the file is missing
-/// or corrupt. Corrupt files are preserved as `*.broken-<unix-ts>`.
+/// Reads `path`, retrying briefly: a virus scanner or sync client can hold a
+/// file locked for a moment, and giving up would start with an empty config.
+fn read_with_retry(path: &Path) -> io::Result<Vec<u8>> {
+    let mut attempt = 0;
+    loop {
+        match fs::read(path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound && attempt < 5 => {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Loads JSON from `path`, returning `T::default()` when the file is missing,
+/// unreadable or corrupt. Any existing file that could not be loaded is
+/// preserved as `*.broken-<unix-ts>`, because the next save replaces it.
 pub fn load_or_default<T>(path: &Path) -> T
 where
     T: DeserializeOwned + Default,
 {
-    let text = match fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(_) => return T::default(),
+    let parsed = match read_with_retry(path) {
+        Ok(bytes) => serde_json::from_slice::<T>(&bytes).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return T::default(),
+        Err(e) => Err(e.to_string()),
     };
-    match serde_json::from_str::<T>(&text) {
+    match parsed {
         Ok(v) => v,
-        Err(_) => {
+        Err(e) => {
+            eprintln!("storage: cannot load {}: {e}", path.display());
             let ts = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_secs())
@@ -286,6 +304,18 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().starts_with("settings.json.broken-"))
             .collect();
         assert_eq!(backups.len(), 1);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn non_utf8_file_is_backed_up_instead_of_silently_replaced() {
+        let dir = unique_temp_dir("non-utf8");
+        let path = dir.join("services.json");
+        fs::write(&path, [b'[', b'"', 0xff, b'"', b']']).unwrap();
+        let services: Vec<Service> = load_or_default(&path);
+        assert!(services.is_empty());
+        assert!(!path.exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "the backup must exist");
         fs::remove_dir_all(&dir).ok();
     }
 

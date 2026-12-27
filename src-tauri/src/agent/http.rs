@@ -695,7 +695,7 @@ pub struct RegistryBackend {
 }
 
 impl RegistryBackend {
-    fn audit_entry(
+    pub(super) fn audit_entry(
         transport: &'static str,
         action: &str,
         actor: &str,
@@ -727,6 +727,30 @@ impl RegistryBackend {
             "agentEnabled": self.config.enabled,
         })
     }
+}
+
+/// Runs a tool call and writes its audit entry. REST and MCP both go through
+/// here, so no transport can act without leaving a record.
+pub(super) async fn dispatch_audited(ctx: &AgentCtx, req: ToolCallRequest) -> Result<Value, AgentError> {
+    let started = Instant::now();
+    // Redact BEFORE dispatch: this must never be able to fail after a
+    // mutation has executed (the audit write below is the only record
+    // of what an agent did).
+    let redacted_args = redact(&req.args);
+    let result = dispatch(ctx, &req.name, req.args, req.dry_run).await;
+    let mut entry = RegistryBackend::audit_entry(
+        req.transport,
+        &req.name,
+        &req.actor,
+        req.scope,
+        if result.is_ok() { "ok" } else { "error" },
+        result.as_ref().err(),
+        started.elapsed(),
+    );
+    entry.args = Some(redacted_args);
+    entry.dry_run = Some(result.as_ref().map_or(req.dry_run, |d| d.dry_run));
+    record(&ctx.data_dir, &entry);
+    result.map(|d| d.value)
 }
 
 impl AgentBackend for RegistryBackend {
@@ -820,40 +844,7 @@ impl AgentBackend for RegistryBackend {
 
     fn call_tool(&self, req: ToolCallRequest) -> BoxFuture<'static, Result<Value, AgentError>> {
         let ctx = self.ctx.clone();
-        let data_dir = self.ctx.data_dir.clone();
-        Box::pin(async move {
-            let started = Instant::now();
-            // Redact BEFORE dispatch: this must never be able to fail after a
-            // mutation has executed (the audit write below is the only record
-            // of what an agent did).
-            let redacted_args = redact(&req.args);
-            let result = dispatch(&ctx, &req.name, req.args.clone(), req.dry_run).await;
-            let elapsed = started.elapsed();
-            let mut entry = RegistryBackend::audit_entry(
-                req.transport,
-                &req.name,
-                &req.actor,
-                req.scope,
-                "ok",
-                None,
-                elapsed,
-            );
-            entry.args = Some(redacted_args);
-            match result {
-                Ok(dispatched) => {
-                    entry.dry_run = Some(dispatched.dry_run);
-                    record(&data_dir, &entry);
-                    Ok(dispatched.value)
-                }
-                Err(err) => {
-                    entry.outcome = "error".into();
-                    entry.dry_run = Some(req.dry_run);
-                    entry.error_code = Some(err.code.to_string());
-                    record(&data_dir, &entry);
-                    Err(err)
-                }
-            }
-        })
+        Box::pin(async move { dispatch_audited(&ctx, req).await })
     }
 
     fn read_resource(
@@ -1197,10 +1188,19 @@ pub async fn handle_request(
             }
             // The dryRun query override lets a client preview without
             // rewriting the body; an explicit body flag still wins.
-            let dry_run = super::guard::wants_dry_run(&args)
-                || parse_query(query.as_deref())
-                    .get("dryRun")
-                    .is_some_and(|v| v == "true" || v == "1");
+            let query_dry_run = match parse_query(query.as_deref()).get("dryRun").map(String::as_str) {
+                None | Some("false" | "0") => false,
+                Some("true" | "1") => true,
+                // Guessing "false" would run the mutation for real.
+                Some(other) => {
+                    return error_response(&AgentError::invalid_parameter(
+                        "dryRun",
+                        format!("'{other}' is not a valid dryRun value."),
+                        "Use ?dryRun=true or ?dryRun=false.",
+                    ))
+                }
+            };
+            let dry_run = query_dry_run || super::guard::wants_dry_run(&args);
             let args = super::guard::strip_dry_run(args);
             match state
                 .backend

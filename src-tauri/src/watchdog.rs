@@ -126,6 +126,15 @@ fn record_reload(track: &mut Track, now: Instant) {
     track.first_seen = now;
 }
 
+/// Forgives every outstanding miss. Called while the machine is offline: those
+/// rounds say nothing about the page, and carrying them over would hard-reload
+/// every service the moment the network came back.
+fn forgive_misses(tracks: &mut HashMap<String, Track>) {
+    for track in tracks.values_mut() {
+        track.last_ok = track.expected;
+    }
+}
+
 static TRACKS: LazyLock<Mutex<HashMap<String, Track>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -212,6 +221,14 @@ fn tick(app: &AppHandle) {
         .lock()
         .map(|inner| inner.settings.auto_recover)
         .unwrap_or(false);
+    // Connecting may take seconds, so it runs without the lock that
+    // `report_probe` needs on the main thread.
+    let any_miss = TRACKS.lock().is_ok_and(|tracks| tracks.values().any(|t| t.misses() > 0));
+    if enabled && any_miss && !network_up() {
+        if let Ok(mut tracks) = TRACKS.lock() {
+            forgive_misses(&mut tracks);
+        }
+    }
     let now = Instant::now();
 
     // Phase 1: bookkeeping + probe triggers. `eval` is fire-and-forget; the
@@ -254,10 +271,6 @@ fn tick(app: &AppHandle) {
         let Ok(tracks) = TRACKS.lock() else { return };
         for (label, track) in tracks.iter() {
             if judge(track, now) != Verdict::Reload {
-                continue;
-            }
-            // Cheap local check, run once per candidate only.
-            if !network_up() {
                 continue;
             }
             if let Some(id) = label.strip_prefix("service-") {
@@ -357,6 +370,21 @@ mod tests {
             judge(&track_with_misses(MISS_THRESHOLD, now), now),
             Verdict::Reload
         );
+    }
+
+    #[test]
+    fn coming_back_online_does_not_reload() {
+        let now = Instant::now();
+        let mut tracks = HashMap::new();
+        tracks.insert("service-a".to_string(), track_with_misses(MISS_THRESHOLD + 3, now));
+        forgive_misses(&mut tracks);
+        let track = tracks.get_mut("service-a").unwrap();
+        // first round after the outage, not answered yet
+        track.expected += 1;
+        assert_eq!(judge(track, now), Verdict::Waiting);
+        // a page that stays silent while online is still caught
+        track.expected += MISS_THRESHOLD - 1;
+        assert_eq!(judge(track, now), Verdict::Reload);
     }
 
     #[test]

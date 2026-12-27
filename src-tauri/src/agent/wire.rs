@@ -32,8 +32,26 @@ pub struct AgentStatus {
     pub allow_admin_scope: bool,
     /// How many tokens exist. Never the token values themselves.
     pub token_count: usize,
+    pub tokens: Vec<TokenSummary>,
     /// Base URL a client should target, when a listener is up.
     pub base_url: Option<String>,
+}
+
+/// One token as the settings panel may see it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenSummary {
+    /// The last characters of the token: enough to recognise a key in a
+    /// client's config and to name the one to revoke, useless as a credential.
+    pub suffix: String,
+    pub scope: Scope,
+    pub label: String,
+}
+
+const SUFFIX_LEN: usize = 8;
+
+fn suffix(token: &str) -> &str {
+    token.get(token.len().saturating_sub(SUFFIX_LEN)..).unwrap_or_default()
 }
 
 fn read_port(data_dir: &std::path::Path) -> Option<u16> {
@@ -52,6 +70,15 @@ pub fn status(data_dir: &std::path::Path) -> AgentStatus {
         port,
         allow_admin_scope: cfg.allow_admin_scope,
         token_count: tokens.tokens.len(),
+        tokens: tokens
+            .tokens
+            .iter()
+            .map(|t| TokenSummary {
+                suffix: suffix(&t.token).to_string(),
+                scope: t.scope,
+                label: t.label.clone(),
+            })
+            .collect(),
         base_url: port.map(|p| format!("http://127.0.0.1:{p}/api/v1/agent")),
     }
 }
@@ -126,6 +153,18 @@ pub fn mint_additional_token(
     Ok(plaintext)
 }
 
+/// Removes the one token ending in `wanted`; the others keep working.
+pub fn revoke_token(data_dir: &std::path::Path, wanted: &str) -> Result<(), String> {
+    let mut store = load_tokens(data_dir);
+    let position = store
+        .tokens
+        .iter()
+        .position(|t| wanted.len() == SUFFIX_LEN && suffix(&t.token) == wanted)
+        .ok_or("That key no longer exists.")?;
+    store.tokens.remove(position);
+    save_tokens(data_dir, &store)
+}
+
 /// Removes every token and deletes the token file. The listener stays up but
 /// authenticates nobody, which is the correct fail-closed state: an enabled
 /// layer with no credential grants nothing.
@@ -162,6 +201,23 @@ mod tests {
 
         // Idempotent: a second identical sync is not a change.
         assert!(!sync_from_settings(&dir, true, false).unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn revoking_one_token_leaves_the_others_working() {
+        let dir = temp_dir();
+        let keep = mint_additional_token(&dir, Scope::Write, "keep").unwrap();
+        let gone = mint_additional_token(&dir, Scope::Read, "gone").unwrap();
+        let shown = serde_json::to_string(&status(&dir).tokens).unwrap();
+        assert!(!shown.contains(&keep) && !shown.contains(&gone), "status must not carry a usable token");
+
+        revoke_token(&dir, suffix(&gone)).unwrap();
+        let store = load_tokens(&dir);
+        assert!(store.authenticate(&gone).is_none());
+        assert!(store.authenticate(&keep).is_some());
+        assert!(revoke_token(&dir, suffix(&gone)).is_err(), "already revoked");
+        assert!(revoke_token(&dir, "").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

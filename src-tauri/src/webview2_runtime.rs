@@ -201,6 +201,7 @@ mod tests {
         assert!(!path_under_roots(Path::new("/rt"), &roots), "the root itself is not a runtime");
     }
 
+    #[cfg(windows)]
     #[test]
     fn sidecar_runtimes_are_discovered_and_allowed() {
         // A Fixed Version runtime extracted into <dataDir>/webview2-runtimes/

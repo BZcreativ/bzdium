@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, State, WebviewUrl, Wry};
@@ -238,6 +239,7 @@ fn open_link_window(app: &AppHandle, url: &tauri::Url) {
         )
         .title(title)
         .inner_size(1024.0, 768.0)
+        .disable_drag_drop_handler()
         .data_directory(profile)
         // Same https-only navigation rule as service webviews: a link window
         // matches no capability, and it must stay that way.
@@ -376,6 +378,9 @@ pub fn create_service_webview(
     crate::fonts::remember(&service.id, &service.font, &service.url);
     let builder = tauri::webview::WebviewBuilder::<Wry>::new(label, WebviewUrl::External(url))
         .data_directory(session_dir)
+        // Tauri's own drop handler replaces WebView2's, so with it enabled no
+        // page on Windows can receive a dropped file (chat attachments).
+        .disable_drag_drop_handler()
         .initialization_script(automation_script())
         .initialization_script(badges::init_script(&service.id))
         .initialization_script(crate::watchdog::probe_script(&service.id))
@@ -484,9 +489,15 @@ pub fn close_webview(app: &AppHandle, service_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// True while the UI shows a dialog or menu (see `set_overlay_mode`). Service
+/// webviews sit above the UI, so nothing may be shown until it closes — not
+/// even by a background reload.
+static OVERLAY_OPEN: AtomicBool = AtomicBool::new(false);
+
 /// Shows the webview of `active_id` (if any) and hides all other service
 /// webviews. Bounds of the shown webview are resynced.
 pub fn show_only(app: &AppHandle, active_id: Option<&str>) -> Result<(), String> {
+    let active_id = active_id.filter(|_| !OVERLAY_OPEN.load(Ordering::SeqCst));
     let window = app
         .get_window(crate::state::UI_WEBVIEW_LABEL)
         .ok_or("main window not found")?;
@@ -555,6 +566,22 @@ pub fn sync_bounds(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctrl_numbers_follow_sidebar_order_and_skip_disabled_services() {
+        let service = |id: &str, order: u32, enabled: bool| -> crate::state::Service {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "name": id, "url": "https://example.com/", "icon": "X",
+                "enabled": enabled, "order": order
+            }))
+            .unwrap()
+        };
+        let services = [service("c", 2, true), service("off", 1, false), service("a", 0, true)];
+        assert_eq!(service_at(&services, 1).as_deref(), Some("a"));
+        assert_eq!(service_at(&services, 2).as_deref(), Some("c"));
+        assert_eq!(service_at(&services, 3), None);
+        assert_eq!(service_at(&services, 0), None);
+    }
 
     #[test]
     fn windows_args_keep_wry_defaults_and_add_automation_disable() {
@@ -751,6 +778,9 @@ pub async fn reload_service(
         if service.kind == crate::state::ServiceKind::GrokApi {
             return Err(format!("{} is the native assistant — there is no page to reload", service.name));
         }
+        if !service.enabled {
+            return Err(format!("{} is disabled — enable it in Edit", service.name));
+        }
     }
     schedule_hard_reload(&app, &id)
 }
@@ -825,27 +855,36 @@ fn remove_profile_dir(dir: &std::path::Path) -> Result<(), String> {
     ))
 }
 
+/// Deletes the profile of a service that no longer exists. The browser process
+/// usually still holds its files right after the webview closed, so a busy
+/// folder is retried off-thread; the user is told if login data stays behind.
+pub fn discard_profile(app: &AppHandle, dir: std::path::PathBuf) {
+    if fs::remove_dir_all(&dir).is_ok() || !dir.exists() {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        if let Err(e) = remove_profile_dir(&dir) {
+            crate::state::emit_notice(&app, &format!("Saved session data was not fully deleted: {e}"));
+        }
+    });
+}
+
 /// Shared hard-reload path: the Reload command, the page watchdog
 /// (`watchdog.rs`), and any future recovery flow all go through here, so
 /// there is exactly one teardown/rebuild sequence to reason about.
 pub fn schedule_hard_reload(app: &AppHandle, id: &str) -> Result<AppState, String> {
     let state: tauri::State<'_, SharedState> = app.state();
-    let (service, data_dir, snapshot) = {
+    let snapshot = {
         let mut inner = state.lock().map_err(|e| e.to_string())?;
         let service = inner
-            .service(id)
-            .cloned()
+            .service_mut(id)
             .ok_or_else(|| format!("unknown service id {id}"))?;
-        let data_dir = inner.data_dir.clone();
-        if service.hibernated {
-            if let Some(s) = inner.service_mut(id) {
-                s.hibernated = false;
-            }
+        if std::mem::take(&mut service.hibernated) {
             inner.save_services()?;
         }
         inner.touch(id);
-        let snapshot = inner.snapshot();
-        (service, data_dir, snapshot)
+        inner.snapshot()
     };
     // Webview ops must not run under the state lock (webview creation pumps a
     // nested message loop — see the locking contract above). Closing is tolerant
@@ -853,23 +892,36 @@ pub fn schedule_hard_reload(app: &AppHandle, id: &str) -> Result<AppState, Strin
     if let Err(e) = close_webview(app, id) {
         eprintln!("reload: closing {id} failed: {e}");
     }
-    let active = snapshot.active_service_id.clone();
-    let is_active = active.as_deref() == Some(id);
     // Recreate off the command path (creation pumps a nested message loop) and
     // only after the old browser process has had time to exit — see RELOAD_SETTLE_MS.
     let handle = app.clone();
-    let snapshot_for_thread = snapshot.clone();
+    let id = id.to_string();
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(RELOAD_SETTLE_MS));
-        if let Err(e) = create_service_webview(&handle, &service, &data_dir, is_active) {
+        // The user keeps working during the pause: they may have switched to,
+        // removed, disabled or hibernated a service. Act on the state as it is
+        // now, never on what it was when the reload was requested.
+        let state: tauri::State<'_, SharedState> = handle.state();
+        let current = state.lock().ok().and_then(|inner| {
+            let service = inner.service(&id).filter(|s| s.enabled && !s.hibernated)?.clone();
+            Some((service, inner.data_dir.clone()))
+        });
+        let Some((service, data_dir)) = current else {
+            return;
+        };
+        // Created hidden; show_only below reveals it if it is the active one.
+        if let Err(e) = create_service_webview(&handle, &service, &data_dir, false) {
             crate::state::emit_notice(&handle, &format!("Could not reload the page: {e}"));
             return;
         }
+        let Ok(snapshot) = state.lock().map(|inner| inner.snapshot()) else {
+            return;
+        };
         // Re-apply the geometry/visibility contract: only the active service shows.
-        if let Err(e) = show_only(&handle, active.as_deref()) {
+        if let Err(e) = show_only(&handle, snapshot.active_service_id.as_deref()) {
             eprintln!("reload: show_only after reload failed: {e}");
         }
-        emit_snapshot(&handle, &snapshot_for_thread);
+        emit_snapshot(&handle, &snapshot);
     });
     emit_snapshot(&app, &snapshot);
     Ok(snapshot)
@@ -968,7 +1020,7 @@ pub async fn navigate_url(
     url: String,
 ) -> Result<(), String> {
     let url = crate::services::validate_https_url(&url)?;
-    let (service, data_dir, is_active) = {
+    let (service, data_dir, is_active, snapshot) = {
         let mut inner = state.lock().map_err(|e| e.to_string())?;
         let service = inner
             .service(&id)
@@ -977,18 +1029,31 @@ pub async fn navigate_url(
         if service.kind == crate::state::ServiceKind::GrokApi {
             return Err(format!("{} is the native assistant — use the chat box to talk to it", service.name));
         }
+        if !service.enabled {
+            return Err(format!("{} is disabled — enable it in Edit", service.name));
+        }
         let data_dir = inner.data_dir.clone();
+        if service.hibernated {
+            if let Some(s) = inner.service_mut(&id) {
+                s.hibernated = false;
+            }
+            inner.save_services()?;
+        }
         inner.touch(&id);
         let is_active = inner.active_service_id.as_deref() == Some(id.as_str());
-        (service, data_dir, is_active)
+        (service, data_dir, is_active, inner.snapshot())
     };
     if app.get_webview(&label_for(&id)).is_none() {
         create_service_webview(&app, &service, &data_dir, is_active)?;
+        if is_active {
+            show_only(&app, Some(&id))?;
+        }
     }
     if let Some(webview) = app.get_webview(&label_for(&id)) {
         let parsed = url.parse().map_err(|e| format!("invalid URL: {e}"))?;
         webview.navigate(parsed).map_err(|e| e.to_string())?;
     }
+    emit_snapshot(&app, &snapshot);
     Ok(())
 }
 
@@ -1007,10 +1072,45 @@ pub fn set_overlay_mode(
         let inner = state.lock().map_err(|e| e.to_string())?;
         inner.active_service_id.clone()
     };
+    OVERLAY_OPEN.store(open, Ordering::SeqCst);
+    show_only(&app, active.as_deref())?;
+    // A dialog opened from inside a page (Font settings…) would otherwise
+    // leave the keyboard in the page that was just hidden.
     if open {
-        show_only(&app, None)?;
-    } else {
-        show_only(&app, active.as_deref())?;
+        if let Some(ui) = app.get_webview(crate::state::UI_WEBVIEW_LABEL) {
+            let _ = ui.set_focus();
+        }
+    }
+    Ok(())
+}
+
+/// Id of the service Ctrl+`number` leads to: disabled services are skipped, so
+/// the numbers match what can actually be opened.
+fn service_at(services: &[crate::state::Service], number: usize) -> Option<String> {
+    let mut enabled: Vec<_> = services.iter().filter(|s| s.enabled).collect();
+    enabled.sort_by_key(|s| s.order);
+    enabled.get(number.checked_sub(1)?).map(|s| s.id.clone())
+}
+
+/// Ctrl+1..9: opens the service at that sidebar position and moves keyboard
+/// focus into it, so the user can type or switch again without the mouse.
+/// A position with no service does nothing.
+#[tauri::command]
+pub async fn switch_service(app: AppHandle, state: State<'_, SharedState>, number: usize) -> Result<(), String> {
+    let target = {
+        let inner = state.lock().map_err(|e| e.to_string())?;
+        service_at(&inner.services, number)
+    };
+    let Some(id) = target else {
+        return Ok(());
+    };
+    set_active_service(app.clone(), state, Some(id.clone())).await?;
+    // The native assistant has no webview of its own: its chat is in the UI.
+    let webview = app
+        .get_webview(&label_for(&id))
+        .or_else(|| app.get_webview(crate::state::UI_WEBVIEW_LABEL));
+    if let Some(webview) = webview {
+        webview.set_focus().map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -1065,6 +1165,9 @@ pub async fn wake_service(
             .service(&id)
             .cloned()
             .ok_or_else(|| format!("unknown service id {id}"))?;
+        if !service.enabled {
+            return Err(format!("{} is disabled — enable it in Edit", service.name));
+        }
         let data_dir = inner.data_dir.clone();
         inner.touch(&id);
         if let Some(s) = inner.service_mut(&id) {
@@ -1078,6 +1181,7 @@ pub async fn wake_service(
     // The assistant has no webview; "waking" it just activates the chat.
     if service.kind == crate::state::ServiceKind::GrokApi {
         activate(&app, &state, &id)?;
+        let snapshot = state.lock().map_err(|e| e.to_string())?.snapshot();
         emit_snapshot(&app, &snapshot);
         return Ok(snapshot);
     }

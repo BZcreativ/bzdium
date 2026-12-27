@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "service-webviews",
-  "description": "Remote service pages (https) may only report their page title, which drives unread badges, answer the watchdog's liveness probe, and send the one action vocabulary behind the in-page font/context menu (`service_menu_action`) — that command pins every call to the calling webview's own service, so a page can only ever restyle or act on itself. Nothing else is exposed to web content.",
+  "description": "Remote service pages (https) may only report their page title, which drives unread badges, answer the watchdog's liveness probe, and send the one action vocabulary behind the in-page font/context menu (`service_menu_action`) — that command pins every call to the calling webview's own service, so a page can only ever restyle or act on itself, or (while it is the visible service) switch to another service by position, as Ctrl+1..9 does. Nothing else is exposed to web content.",
   "windows": ["main"],
   "webviews": ["service-*"],
   "local": false,

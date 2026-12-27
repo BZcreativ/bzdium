@@ -43,7 +43,7 @@ fn is_portable_layout(data_dir: &std::path::Path) -> bool {
 fn update_settings(
     app: AppHandle,
     state: State<'_, SharedState>,
-    settings: Settings,
+    mut settings: Settings,
 ) -> Result<AppState, String> {
     // A pinned WebView2 runtime must be a real runtime folder under a known
     // Evergreen root or the data-dir sidecar root; refuse to persist anything
@@ -63,20 +63,12 @@ fn update_settings(
         }
     }
     let mut inner = state.lock().map_err(|e| e.to_string())?;
-    let portable = is_portable_layout(&inner.data_dir);
-    if settings.start_with_windows && portable {
-        // Do not persist an unfulfillable promise: clear the flag before saving.
-        let mut settings = settings;
+    // Do not persist an unfulfillable promise: clear the flag before saving.
+    // Everything else in the same save still applies, so the refusal is
+    // reported only after the shared side effects below have run.
+    let refuse_autostart = settings.start_with_windows && is_portable_layout(&inner.data_dir);
+    if refuse_autostart {
         settings.start_with_windows = false;
-        inner.settings = settings;
-        inner.save_settings()?;
-        let snapshot = inner.snapshot();
-        drop(inner);
-        webviews::sync_bounds(&app);
-        emit_snapshot(&app, &snapshot);
-        return Err(
-            "Start with Windows is only available for installed copies — a portable exe is movable and user-replaceable.".to_string(),
-        );
     }
     inner.settings = settings;
     inner.save_settings()?;
@@ -93,6 +85,12 @@ fn update_settings(
     emit_snapshot(&app, &snapshot);
 
     sync_agent_layer(&app, &data_dir, agent_access);
+
+    if refuse_autostart {
+        return Err(
+            "Start with Windows is only available for installed copies — a portable exe is movable and user-replaceable.".to_string(),
+        );
+    }
 
     // Registry write goes last: failure here is reported to the caller, but
     // the snapshot above already reflects the saved settings.
@@ -190,6 +188,16 @@ fn revoke_agent_tokens(state: State<'_, SharedState>) -> Result<usize, String> {
     agent::wire::revoke_all_tokens(&data_dir)
 }
 
+/// Deletes the one token ending in `suffix`.
+#[tauri::command]
+fn revoke_agent_token(state: State<'_, SharedState>, suffix: String) -> Result<(), String> {
+    let data_dir = {
+        let inner = state.lock().map_err(|e| e.to_string())?;
+        inner.data_dir.clone()
+    };
+    agent::wire::revoke_token(&data_dir, &suffix)
+}
+
 pub fn run() {
     let data_dir = storage::resolve_data_dir();
     let initial_state = StateInner::new(data_dir.clone());
@@ -213,12 +221,7 @@ pub fn run() {
         // WebView2 profile and corrupt each other's IPC (observed as a
         // full app hang). Instead: surface the existing window.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_window(state::UI_WEBVIEW_LABEL) {
-                let _ = window.show();
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-                webviews::restore_link_windows(app);
-            }
+            tray::show_main_window(app);
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(Mutex::new(initial_state))
@@ -250,6 +253,9 @@ pub fn run() {
             set_agent_admin_scope,
             mint_agent_token,
             revoke_agent_tokens,
+            revoke_agent_token,
+            webviews::switch_service,
+            grok::grok_delete_conversation,
             badges::report_title,
             watchdog::report_probe,
             fonts::get_font_config,
@@ -325,6 +331,10 @@ pub fn run() {
                         // "minimize to tray" would leave orphan windows on
                         // the desktop (round-3 finding 2).
                         webviews::hide_link_windows(&handle);
+                    } else {
+                        // Open link windows would keep the process alive with
+                        // no main window left to bring back.
+                        handle.exit(0);
                     }
                 }
                 // Linux re-layouts synchronously off the GtkFixed allocation

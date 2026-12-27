@@ -83,6 +83,9 @@ fn main() {
             "set_agent_admin_scope",
             "mint_agent_token",
             "revoke_agent_tokens",
+            "revoke_agent_token",
+            "switch_service",
+            "grok_delete_conversation",
         ])),
     )
     .expect("failed to run tauri-build");

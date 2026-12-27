@@ -485,11 +485,24 @@ fn accel_equivalence(canonical: &str) -> String {
     let key = parts.pop().unwrap_or_default();
     let folded = match key {
         "=" | "Plus" => "Plus".to_string(),
-        "-" | "Minus" => "Minus".to_string(),
+        "-" | "_" | "Minus" => "Minus".to_string(),
         "Space" => "Space".to_string(),
         other => other.to_string(),
     };
+    // The page script ignores Shift for these two keys (Shift+= types '+').
+    if matches!(folded.as_str(), "Plus" | "Minus") {
+        parts.retain(|p| *p != "Shift");
+    }
     format!("{}+{}", parts.join("+"), folded)
+}
+
+/// True when a shortcut is safe to intercept while the user is typing: it holds
+/// Ctrl or Alt, or its key is one that never types or submits text.
+fn is_safe_while_typing(canonical: &str) -> bool {
+    let mut parts: Vec<&str> = canonical.split('+').collect();
+    let key = parts.pop().unwrap_or_default();
+    let function_key = key.strip_prefix('F').is_some_and(|n| n.parse::<u8>().is_ok());
+    parts.iter().any(|p| matches!(*p, "Ctrl" | "Alt")) || function_key || key == "Escape"
 }
 
 /// Canonicalizes every binding, rejects duplicates and bzdium's own reserved
@@ -503,6 +516,12 @@ pub fn validate_shortcuts(bindings: &ShortcutBindings) -> Result<ShortcutBinding
         if RESERVED_ACCELS.contains(&value.as_str()) {
             return Err(format!(
                 "{} cannot use {value} — bzdium reserves that shortcut for the app itself",
+                action.label()
+            ));
+        }
+        if !is_safe_while_typing(&value) {
+            return Err(format!(
+                "{} cannot use {value} on its own — add Ctrl or Alt, or it would block typing",
                 action.label()
             ));
         }
@@ -996,6 +1015,20 @@ pub async fn service_menu_action(
         // network stack, and open_service_external already validates schemes.
         "reload" => crate::webviews::schedule_hard_reload(&app, &id).map(|_| ()),
         "open-external" => crate::webviews::open_service_external(state, id),
+        switch if switch.starts_with("switch-") => {
+            let number = switch["switch-".len()..]
+                .parse()
+                .map_err(|_| format!("unknown service menu action {switch:?}"))?;
+            // Only the page the user is looking at may switch away from itself.
+            let is_active = {
+                let inner = state.lock().map_err(|e| e.to_string())?;
+                inner.active_service_id.as_deref() == Some(id.as_str())
+            };
+            if !is_active {
+                return Err("only the active service can switch services".to_string());
+            }
+            crate::webviews::switch_service(app, state, number).await
+        }
         other => Err(format!("unknown service menu action {other:?}")),
     }
 }
@@ -1230,6 +1263,9 @@ const FONT_SCRIPT: &str = r##"(function () {
       key = normKey(lower);
     }
     if (!key) { return null; }
+    // eventAccel drops Shift for these keys, so a binding recorded as
+    // Ctrl+Shift+Plus must drop it too or it can never match.
+    if (key === '+' || key === '-') { mods.shift = false; }
     return { ctrl: mods.ctrl, alt: mods.alt, shift: mods.shift, key: key };
   }
 
@@ -1280,6 +1316,14 @@ const FONT_SCRIPT: &str = r##"(function () {
           event.stopPropagation();
           sendAction(actions[i]);
           return;
+        }
+        // Ctrl+1..9 switches service, also while typing. `code` rather than
+        // `key`: digits need Shift on AZERTY and similar layouts.
+        var digit = /^Digit([1-9])$/.exec(event.code || '');
+        if (digit && event.isTrusted && event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey) {
+          event.preventDefault();
+          event.stopPropagation();
+          sendAction('switch-' + digit[1]);
         }
       } catch (e) {}
     }, true);
@@ -1749,6 +1793,22 @@ const FONT_SCRIPT: &str = r##"(function () {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortcuts_that_would_block_typing_are_rejected() {
+        let with_settings = |accel: &str| ShortcutBindings {
+            open_settings: accel.to_string(),
+            ..ShortcutBindings::default()
+        };
+        for bad in ["F", "Enter", "Shift+F", "Space"] {
+            assert!(validate_shortcuts(&with_settings(bad)).is_err(), "{bad}");
+        }
+        for good in ["Ctrl+Shift+Y", "Alt+F", "F8", "Escape"] {
+            assert!(validate_shortcuts(&with_settings(good)).is_ok(), "{good}");
+        }
+        // Shift+= types '+', so these two are the same key press.
+        assert_eq!(accel_equivalence("Ctrl+Shift+Plus"), accel_equivalence("Ctrl+Plus"));
+    }
 
     fn default_ids() -> (&'static str, &'static str) {
         (

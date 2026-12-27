@@ -17,7 +17,9 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use super::error::{AgentError, ErrorCode};
-use super::guard::{dispatch, strip_dry_run, wants_dry_run};
+use super::audit::record;
+use super::guard::{strip_dry_run, wants_dry_run};
+use super::http::{dispatch_audited, RegistryBackend, ToolCallRequest};
 use super::prompts::{find_prompt, PROMPTS};
 use super::resources::{find_resource, RESOURCES};
 use super::scope::{require_scope, Scope};
@@ -427,13 +429,18 @@ async fn dispatch_method(
                 return Some(error_object(id, rpc_code_for(&err), &err));
             }
 
-            match dispatch(ctx, &name, args.clone(), dry_run).await {
-                // dispatch() is the single shared implementation of scope
-                // enforcement and dry-run preview. The audit entry is written
-                // by the HTTP layer that owns the request, so REST and
-                // MCP-over-HTTP land in one log; a stdio caller forwards over
-                // HTTP and is therefore audited by that same code path.
-                Ok(dispatched) => Some(success(id, tool_result(dispatched.value))),
+            // The single shared implementation of dry-run preview, dispatch and
+            // audit. A stdio caller forwards over HTTP and lands here too.
+            let request = ToolCallRequest {
+                transport: "mcp",
+                actor: actor.to_string(),
+                scope: granted,
+                name,
+                args,
+                dry_run,
+            };
+            match dispatch_audited(ctx, request).await {
+                Ok(value) => Some(success(id, tool_result(value))),
                 Err(err) if is_protocol_failure(&err) => {
                     Some(error_object(id, rpc_code_for(&err), &err))
                 }
@@ -479,7 +486,16 @@ async fn dispatch_method(
             if let Err(err) = require_scope(granted, spec.scope, spec.name) {
                 return Some(error_object(id, rpc_code_for(&err), &err));
             }
-            match (spec.render)(ctx, &resource_params).await {
+            let started = std::time::Instant::now();
+            let rendered = (spec.render)(ctx, &resource_params).await;
+            let outcome = if rendered.is_ok() { "ok" } else { "error" };
+            record(
+                &ctx.data_dir,
+                &RegistryBackend::audit_entry(
+                    "mcp", &uri, actor, granted, outcome, rendered.as_ref().err(), started.elapsed(),
+                ),
+            );
+            match rendered {
                 Ok(text) => Some(success(
                     id,
                     json!({

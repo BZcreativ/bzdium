@@ -365,6 +365,7 @@ body.light .svc-icon-brand {
 .svc-item.drag-over-bottom::after { bottom: -5px; }
 
 .svc-item.hibernated .svc-icon { opacity: 0.45; }
+.svc-item.disabled .svc-icon { opacity: 0.3; filter: grayscale(1); }
 
 .svc-item .zz {
   position: absolute;
@@ -718,8 +719,9 @@ body.light .welcome-wordmark-light { display: block; }
 }
 
 .toast {
-  background: var(--danger);
-  color: var(--on-fill);
+  background: var(--bg-raised);
+  color: var(--text);
+  border: 1px solid var(--border);
   font-size: 12px;
   padding: 8px 16px;
   border-radius: 8px;
@@ -727,6 +729,12 @@ body.light .welcome-wordmark-light { display: block; }
   max-width: 340px;
   opacity: 1;
   transition: opacity 300ms ease;
+}
+
+.toast.error {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: var(--on-fill);
 }
 
 .toast.fading { opacity: 0; }
@@ -822,6 +830,8 @@ button:focus-visible,
 }
 
 .agent-actions { margin-top: 8px; }
+
+.agent-keys { list-style: none; margin: 0; padding: 0; }
 
 .agent-note {
   font-size: 11px;
@@ -953,6 +963,13 @@ body.grok-active #grok-chat {
   background: var(--bg-raised);
   border: 1px solid var(--border);
   border-bottom-left-radius: 0.25rem;
+}
+
+.grok-copy {
+  display: block;
+  margin-top: 0.375rem;
+  padding: 0.125rem 0.5rem;
+  font-size: 0.6875rem;
 }
 
 .grok-msg-meta {

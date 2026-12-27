@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Instant;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 pub const EVENT_STATE_CHANGED: &str = "state-changed";
 pub const EVENT_URL_CHANGED: &str = "url-changed";
@@ -224,7 +224,16 @@ impl StateInner {
 /// Emits the `state-changed` event carrying the full snapshot to the UI
 /// webview only (spec section 6). Callers build the snapshot while holding
 /// the state lock and emit AFTER releasing it (threading contract §rule 2).
+/// The window title carries the unread total, so it is refreshed here too:
+/// removing or disabling a service changes the total just like a new badge.
 pub fn emit_snapshot(app: &AppHandle, snapshot: &AppState) {
+    if let Some(window) = app.get_window(UI_WEBVIEW_LABEL) {
+        let title = match snapshot.total_badge_count {
+            0 => "bzdium".to_string(),
+            total => format!("bzdium ({total})"),
+        };
+        let _ = window.set_title(&title);
+    }
     if let Err(e) = app.emit_to(UI_WEBVIEW_LABEL, EVENT_STATE_CHANGED, snapshot) {
         eprintln!("failed to emit {EVENT_STATE_CHANGED}: {e}");
     }

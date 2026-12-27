@@ -160,10 +160,14 @@ fn validate_against_schema(tool: &str, schema: &Value, args: &Value) -> Result<(
     Ok(())
 }
 
-/// Removes dryRun so it is never mistaken for a tool parameter.
+/// Removes dryRun so it is never mistaken for a tool parameter. Only a real
+/// boolean is removed: anything else (`"true"`, 1) stays for the schema check
+/// to reject. Dropping it would run the mutation the caller meant to preview.
 pub fn strip_dry_run(mut args: Value) -> Value {
     if let Some(obj) = args.as_object_mut() {
-        obj.remove("dryRun");
+        if obj.get("dryRun").is_some_and(Value::is_boolean) {
+            obj.remove("dryRun");
+        }
     }
     args
 }
@@ -209,6 +213,15 @@ mod tests {
         let v = strip_dry_run(json!({ "id": "x", "dryRun": true }));
         assert!(v.get("dryRun").is_none());
         assert_eq!(v["id"], "x");
+    }
+
+    #[test]
+    fn a_non_boolean_dry_run_is_rejected_by_every_mutating_tool() {
+        for spec in super::super::tools::all_tools().iter().filter(|s| s.mutating) {
+            let args = strip_dry_run(json!({ "dryRun": "true" }));
+            let err = validate_against_schema(spec.name, &(spec.input_schema)(), &args).unwrap_err();
+            assert!(err.message.contains("dryRun"), "{}: {}", spec.name, err.message);
+        }
     }
 
     #[test]

@@ -485,7 +485,8 @@ pub async fn add_service(
     } else {
         validate_https_url(&url)?
     };
-    if ignore_tls_errors.unwrap_or(false) && !tls_bypass_allowed_for_url(&url) {
+    let ignore_tls_errors = ignore_tls_errors.unwrap_or(false);
+    if ignore_tls_errors && !tls_bypass_allowed_for_url(&url) {
         return Err(
             "TLS verification can only be disabled for self-hosted services, not for a built-in public service — doing so would expose all of its traffic to interception.".to_string(),
         );
@@ -512,7 +513,7 @@ pub async fn add_service(
         custom_icon: None,
         hibernated: false,
         badge_count: 0,
-        ignore_tls_errors: false,
+        ignore_tls_errors,
         // New services start with the default typography; the user can change
         // it per app (or push it to all apps) from the UI.
         font: crate::fonts::FontConfig::default(),
@@ -598,6 +599,10 @@ pub async fn update_service(
             let tls_changed = previous_tls != ignore_tls;
             let was_enabled = service.enabled;
             service.enabled = enabled;
+            if !enabled {
+                // No webview is left to ever clear it again.
+                service.badge_count = 0;
+            }
             // A URL change re-identifies the service: refresh the default
             // brand icon — but never clobber a user-uploaded custom icon.
             if url_changed && service.custom_icon.is_none() {
@@ -654,22 +659,23 @@ pub async fn remove_service(
     state: State<'_, SharedState>,
     id: String,
 ) -> Result<AppState, String> {
-    let (snapshot, data_dir, was_grok_api) = {
+    let (snapshot, data_dir, last_grok_api) = {
         let mut inner = state.lock().map_err(|e| e.to_string())?;
         let pos = inner
             .services
             .iter()
             .position(|s| s.id == id)
             .ok_or_else(|| format!("unknown service id {id}"))?;
-        let was_grok_api = inner.services[pos].kind == crate::state::ServiceKind::GrokApi;
-        inner.services.remove(pos);
+        let removed = inner.services.remove(pos);
+        let is_grok_api = |s: &Service| s.kind == crate::state::ServiceKind::GrokApi;
+        let last_grok_api = is_grok_api(&removed) && !inner.services.iter().any(is_grok_api);
         inner.last_active.remove(&id);
         if inner.active_service_id.as_deref() == Some(id.as_str()) {
             inner.active_service_id = None;
         }
         inner.save_services()?;
         let data_dir = inner.data_dir.clone();
-        (inner.snapshot(), data_dir, was_grok_api)
+        (inner.snapshot(), data_dir, last_grok_api)
     };
     // Drop the cached type/typography entry: the font registry exists for the
     // lock-free `on_page_load` re-apply path, and a removed service must not
@@ -681,25 +687,31 @@ pub async fn remove_service(
         return Err(e);
     }
     // Removing the assistant deletes its locally stored conversation
-    // history with it (privacy: disconnecting means disconnecting).
-    if was_grok_api {
+    // history with it (privacy: disconnecting means disconnecting). All
+    // assistant entries share one history, so only the last one takes it.
+    if last_grok_api {
         if let Err(e) = crate::grok::clear_conversations(&data_dir) {
             eprintln!("remove_service: clearing Grok history failed: {e}");
         }
     }
     // The session profile is unrecoverable garbage after removal (a re-added
-    // service always gets a fresh UUID), so reclaim it. Best-effort: WebView2
-    // may hold locks on the folder briefly after close.
-    let session_dir = data_dir.join(crate::storage::SESSIONS_DIR).join(&id);
-    if let Err(e) = std::fs::remove_dir_all(&session_dir) {
-        if session_dir.exists() {
-            eprintln!("remove_service: could not reclaim session dir {}: {e}", session_dir.display());
-        }
-    }
+    // service always gets a fresh UUID), so reclaim it.
+    webviews::discard_profile(&app, data_dir.join(crate::storage::SESSIONS_DIR).join(&id));
     // Custom icon file goes with the service.
     remove_icon_files(&data_dir, &id);
     emit_snapshot(&app, &snapshot);
     Ok(snapshot)
+}
+
+/// Puts the listed services first, in the given order; services not listed
+/// keep their relative order after them. Orders are renumbered so no two
+/// services ever share a position.
+fn apply_order(services: &mut [Service], ordered_ids: &[String]) {
+    services.sort_by_key(|s| s.order);
+    services.sort_by_key(|s| ordered_ids.iter().position(|id| *id == s.id).unwrap_or(usize::MAX));
+    for (index, service) in services.iter_mut().enumerate() {
+        service.order = index as u32;
+    }
 }
 
 #[tauri::command]
@@ -709,12 +721,7 @@ pub fn reorder_services(
     ordered_ids: Vec<String>,
 ) -> Result<AppState, String> {
     let mut inner = state.lock().map_err(|e| e.to_string())?;
-    for (index, id) in ordered_ids.iter().enumerate() {
-        if let Some(service) = inner.service_mut(id) {
-            service.order = index as u32;
-        }
-    }
-    inner.services.sort_by_key(|s| s.order);
+    apply_order(&mut inner.services, &ordered_ids);
     inner.save_services()?;
     let snapshot = inner.snapshot();
     drop(inner);
@@ -1073,7 +1080,7 @@ pub fn import_config_from_path(
     }
     // Webviews are closed, so their profile dirs are unlockable: reclaim
     // sessions and icons of services that no longer exist (round-2 N5).
-    reclaim_orphans(&data_dir, &keep_ids);
+    reclaim_orphans(&data_dir, &keep_ids, |dir| webviews::discard_profile(app, dir));
     if let Some(id) = &first_id {
         if let Err(e) = webviews::activate(&app, &state, id) {
             eprintln!("import: failed to activate {id}: {e}");
@@ -1104,15 +1111,18 @@ pub async fn import_config(app: AppHandle, state: State<'_, SharedState>) -> Res
 /// Deletes session dirs and icon files whose service id is not in `keep`.
 /// Replacing services via import must not leave old profiles behind
 /// forever (round-2 N5). Never touches dirs for ids still configured.
-fn reclaim_orphans(data_dir: &std::path::Path, keep: &std::collections::HashSet<String>) {
+/// `remove_profile` deletes one session dir.
+fn reclaim_orphans(
+    data_dir: &std::path::Path,
+    keep: &std::collections::HashSet<String>,
+    remove_profile: impl Fn(std::path::PathBuf),
+) {
     let sessions = data_dir.join(crate::storage::SESSIONS_DIR);
     if let Ok(rd) = std::fs::read_dir(&sessions) {
         for entry in rd.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if !keep.contains(&name) {
-                if let Err(e) = std::fs::remove_dir_all(entry.path()) {
-                    eprintln!("import: could not reclaim session dir {}: {e}", entry.path().display());
-                }
+                remove_profile(entry.path());
             }
         }
     }
@@ -1184,6 +1194,21 @@ mod tests {
                 r.kind
             );
         }
+    }
+
+    #[test]
+    fn partial_reorder_never_duplicates_positions() {
+        let service = |id: &str, order: u32| -> Service {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "name": id, "url": "https://x.example", "icon": "X",
+                "enabled": true, "order": order
+            }))
+            .unwrap()
+        };
+        let mut services = vec![service("a", 0), service("b", 1), service("c", 2), service("d", 3)];
+        apply_order(&mut services, &["d".to_string(), "unknown".to_string(), "b".to_string()]);
+        let got: Vec<_> = services.iter().map(|s| (s.id.as_str(), s.order)).collect();
+        assert_eq!(got, [("d", 0), ("b", 1), ("a", 2), ("c", 3)]);
     }
 
     #[test]
@@ -1279,7 +1304,7 @@ mod tests {
 
         let keep: std::collections::HashSet<String> =
             ["11111111-1111-4111-8111-111111111111".to_string()].into_iter().collect();
-        reclaim_orphans(&dir, &keep);
+        reclaim_orphans(&dir, &keep, |profile| std::fs::remove_dir_all(profile).unwrap());
 
         assert!(sessions.join("11111111-1111-4111-8111-111111111111").exists());
         assert!(!sessions.join("22222222-2222-4222-8222-222222222222").exists());

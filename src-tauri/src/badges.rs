@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, State};
 
 use crate::state::SharedState;
 
@@ -12,9 +12,10 @@ use crate::state::SharedState;
 pub const MAX_TITLE_BYTES: usize = 512;
 
 /// Minimum interval between the expensive fan-outs (state snapshot + IPC
-/// emit + window retitle) triggered by one webview. The in-memory badge
-/// count always updates, so a page flipping titles still converges to the
-/// right number — it just cannot force lock/clone/emit churn in a loop.
+/// emit + window retitle) triggered by one webview. A throttled report is
+/// rejected without touching the count and the page script retries it, so a
+/// page flipping titles still converges to the right number — it just cannot
+/// force clone/emit churn in a loop.
 const MIN_UPDATE_INTERVAL: Duration = Duration::from_millis(1000);
 
 /// Webview label -> last accepted update time.
@@ -58,9 +59,10 @@ pub fn init_script(service_id: &str) -> String {
         // invoke returns a PROMISE: try/catch only sees synchronous throws,
         // so an IPC failure (service deleted mid-flight, endpoint error)
         // would otherwise land as an unhandled rejection in the page's
-        // console every 3 s. The rejection is expected telemetry loss.
+        // console every 3 s. Forgetting the title makes the next tick retry,
+        // so a throttled report is delayed instead of lost.
         var p = window.__TAURI__.core.invoke('report_title', {{ id: {service_id:?}, title: title }});
-        if (p && typeof p.catch === 'function') {{ p.catch(function () {{}}); }}
+        if (p && typeof p.catch === 'function') {{ p.catch(function () {{ last = null; }}); }}
       }}
     }} catch (e) {{}}
   }}
@@ -102,8 +104,7 @@ pub fn parse_badge_count(title: &str) -> u32 {
 }
 
 /// Command invoked BY service webviews (injected script). Updates the badge
-/// count; emits `state-changed` and retitles the window only when the count
-/// actually changed.
+/// count; emits `state-changed` only when the count actually changed.
 ///
 /// Two gates (round-1 + round-2 review):
 /// 1. The reported `id` must match the CALLING webview's label.
@@ -126,7 +127,7 @@ pub fn report_title(
         return Ok(());
     }
     let count = parse_badge_count(&title);
-    let (total, snapshot) = {
+    let snapshot = {
         let mut inner = state.lock().map_err(|e| e.to_string())?;
         let home_url = match inner.service(&id) {
             Some(service) => service.url.clone(),
@@ -137,37 +138,22 @@ pub fn report_title(
             // reporting resumes when the page returns to the service host.
             return Ok(());
         }
-        let changed = match inner.service_mut(&id) {
-            Some(service) if service.badge_count != count => {
-                service.badge_count = count;
-                true
-            }
-            _ => false,
-        };
-        if !changed {
+        if inner.service(&id).is_some_and(|s| s.badge_count == count) {
             return Ok(());
         }
-        // The count is already right; only the fan-out is throttled.
         let label = webview.label().to_string();
         let allowed = LAST_UPDATE
             .lock()
             .map(|mut m| throttle_allows(&mut m, &label, Instant::now()))
             .unwrap_or(true);
         if !allowed {
-            return Ok(());
+            return Err("badge update throttled".to_string());
         }
-        let snapshot = inner.snapshot();
-        (snapshot.total_badge_count, snapshot)
+        if let Some(service) = inner.service_mut(&id) {
+            service.badge_count = count;
+        }
+        inner.snapshot()
     };
-    // Lock released: window title and emit happen from the snapshot.
-    if let Some(window) = app.get_window(crate::state::UI_WEBVIEW_LABEL) {
-        let title = if total > 0 {
-            format!("bzdium ({total})")
-        } else {
-            "bzdium".to_string()
-        };
-        let _ = window.set_title(&title);
-    }
     crate::state::emit_snapshot(&app, &snapshot);
     Ok(())
 }
@@ -239,6 +225,8 @@ mod tests {
         // invoke() returns a promise: the script must attach .catch, or every
         // IPC failure becomes an unhandled rejection in the page's console.
         assert!(script.contains(".catch("));
+        // A throttled report must be retried, or the badge stays stale.
+        assert!(script.contains("last = null; }"));
     }
 
     #[test]

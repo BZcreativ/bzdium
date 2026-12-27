@@ -196,10 +196,17 @@ fn h_update_service<'a>(ctx: &'a AgentCtx, args: Value) -> BoxFuture<'a, Result<
         let id = arg_str(&args, "id")?;
         let name = arg_str(&args, "name")?;
         let url = arg_str(&args, "url")?;
-        let icon = arg_opt_str(&args, "icon").unwrap_or_default();
         let enabled = arg_bool(&args, "enabled", true);
         let ignore_tls = args.get("ignoreTlsErrors").and_then(Value::as_bool);
         let state = state_of(ctx);
+        // Optional in the schema, so leaving it out must not erase it.
+        let icon = match arg_opt_str(&args, "icon") {
+            Some(icon) => icon,
+            None => {
+                let inner = state.lock().map_err(|e| map_err(e.to_string()))?;
+                inner.service(&id).map(|s| s.icon.clone()).unwrap_or_default()
+            }
+        };
         let snap = crate::services::update_service(
             ctx.app.clone(), state, id, name, url, icon, enabled, ignore_tls,
         )
